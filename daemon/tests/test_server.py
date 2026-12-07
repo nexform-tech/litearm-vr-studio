@@ -907,6 +907,28 @@ def test_cli_fake_unactivated_parses_with_fake() -> None:
 
 # ------------------------------------------------- 复用已经在跑的实例 (issue #75)
 
+@pytest.fixture(autouse=True)
+def _no_real_bridge_in_tests(monkeypatch):
+    """`main()` 默认会拉起 VR 桥；单测不能真去碰这台机器上的 systemd。
+
+    只替掉构造点：要断言"起没起、停没停"的用例在自己的测试里再换一个记录用的假件，
+    测试内的 monkeypatch 在 fixture 之后执行，会盖过这里。
+    """
+    from litearm_studio_daemon import __main__ as cli
+
+    class _NoBridge:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def start(self) -> bool:
+            return False
+
+        def stop(self) -> None:
+            return None
+
+    monkeypatch.setattr(cli, "BridgeManager", _NoBridge)
+
+
 def _serve_must_not_run(monkeypatch, cli):
     """把 `serve` 换成哨兵: 走到它就说明**又起了一个守护进程**, 正是 #75 的缺陷。"""
     class _Started(Exception):
@@ -977,6 +999,7 @@ def test_main_does_not_touch_windows_when_asked_to_run_without_one(
     ["--can-channel", "can1"],
     ["--ui-dir", "/tmp/other-ui"],
     ["--no-gripper"],
+    ["--no-bridge"],
 ])
 def test_main_does_not_reuse_when_this_launch_names_a_specific_session(
         monkeypatch, argv) -> None:
@@ -1018,6 +1041,110 @@ def test_main_probes_for_this_build_on_the_ports_the_picker_would_use(monkeypatc
     assert cli.main(["--no-open"]) == 0
     assert seen == {"host": "127.0.0.1", "start": DEFAULT_HTTP_PORT, "tries": HTTP_PORT_TRIES,
                     "version": __version__, "fake": False}
+
+
+# ------------------------------------------- VR 桥的接管 (issue #11)
+
+class _RecordingBridge:
+    """记录构造/起停的假件 —— 用来看 `main()` 走没走到接管那条路。"""
+
+    def __init__(self) -> None:
+        self.events: dict = {}
+        self.instance: "_RecordingBridge | None" = None
+
+    def __call__(self, **kwargs):
+        self.events["init"] = kwargs
+        self.events["start"] = False
+        self.events["stop"] = False
+        self.instance = self
+        return self
+
+    def start(self) -> bool:
+        self.events["start"] = True
+        return True
+
+    def stop(self) -> None:
+        self.events["stop"] = True
+
+
+def _main_with_stubs(monkeypatch, argv, cli, *, bridge=None):
+    """把 `main()` 周边的副作用全换成观察点，只留下启动路径本身。"""
+    captured: dict = {}
+
+    class _Session:
+        def __init__(self, **kwargs):
+            captured["session"] = kwargs
+
+        def close(self) -> None:
+            pass
+
+    async def _serve(*args, **kwargs):
+        captured["serve"] = True
+
+    monkeypatch.setattr(cli, "find_running", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "Session", _Session)
+    monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
+    monkeypatch.setattr(cli, "build_vr_session", lambda args: None)
+    monkeypatch.setattr(cli, "serve", _serve)
+    if bridge is not None:
+        monkeypatch.setattr(cli, "BridgeManager", bridge)
+    assert cli.main(argv) == 0
+    return captured
+
+
+def test_main_manages_the_bridge_and_leaves_the_arm_serial_to_it(
+        monkeypatch, capsys) -> None:
+    """默认启动: 拉起桥，本进程不连机械臂串口，退出时停掉自己拉起的那份。"""
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    captured = _main_with_stubs(monkeypatch, ["--no-open"], cli, bridge=bridge)
+
+    assert bridge.events["start"] is True
+    assert bridge.events["stop"] is True
+    assert captured["session"]["port"] == cli.NO_SUCH_PORT
+    assert "串口交给桥" in capsys.readouterr().out
+
+
+def test_main_honours_keep_bridge(monkeypatch) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    _main_with_stubs(monkeypatch, ["--no-open", "--keep-bridge"], cli, bridge=bridge)
+
+    assert bridge.events["init"]["keep"] is True
+
+
+def test_main_no_bridge_keeps_the_old_behaviour(monkeypatch) -> None:
+    """`--no-bridge`: 不拉起桥，串口仍按原逻辑自动发现。"""
+    from litearm_studio_daemon import __main__ as cli
+
+    captured = _main_with_stubs(monkeypatch, ["--no-open", "--no-bridge"], cli)
+
+    assert captured["session"]["port"] is None
+
+
+def test_main_with_an_explicit_port_does_not_start_the_bridge(
+        monkeypatch, caplog) -> None:
+    """显式 `--port <真设备>` = 本进程要独占串口，与 VR 遥操互斥 —— 不拉桥。"""
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    captured = _main_with_stubs(
+        monkeypatch, ["--no-open", "--port", "/dev/ttyACM9"], cli, bridge=bridge)
+
+    assert "start" not in bridge.events, "显式占用串口时不该再拉起桥"
+    assert captured["session"]["port"] == "/dev/ttyACM9"
+    assert "与 VR 遥操互斥" in caplog.text
+
+
+def test_main_does_not_manage_the_bridge_under_fake(monkeypatch) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    _main_with_stubs(monkeypatch, ["--fake", "--no-open"], cli, bridge=bridge)
+
+    assert "start" not in bridge.events
 
 
 # ------------------------------------------------------------ 固件升级的帧

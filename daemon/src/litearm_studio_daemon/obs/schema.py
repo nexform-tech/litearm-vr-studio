@@ -270,6 +270,16 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "机械臂状态采样 (1Hz 抽稀)"),
     ("daemon.startup_refused", KIND_SYSTEM, "ERROR",
      "启动参数非法, 进程拒绝启动"),
+    ("daemon.bridge.started", KIND_SYSTEM, "INFO",
+     "已拉起 VR 桥 (本次由本程序管理)"),
+    ("daemon.bridge.start_failed", KIND_SYSTEM, "WARN",
+     "拉起 VR 桥失败"),
+    ("daemon.bridge.stopped", KIND_SYSTEM, "INFO",
+     "已停止本次拉起的 VR 桥"),
+    ("daemon.bridge.stop_failed", KIND_SYSTEM, "WARN",
+     "停止 VR 桥失败"),
+    ("daemon.bridge.kept", KIND_SYSTEM, "INFO",
+     "按 LITEARM_KEEP_BRIDGE 保留 VR 桥"),
 )
 
 #: ``event`` → ``kind``. Built once; the table above is the only input.
@@ -335,6 +345,11 @@ UPLINK_DROPPED: Final[str] = "daemon.uplink.dropped"
 DAEMON_STARTED: Final[str] = "daemon.started"
 DAEMON_WINDOW_CLOSED: Final[str] = "daemon.window.closed"
 STARTUP_REFUSED: Final[str] = "daemon.startup_refused"
+BRIDGE_STARTED: Final[str] = "daemon.bridge.started"
+BRIDGE_START_FAILED: Final[str] = "daemon.bridge.start_failed"
+BRIDGE_STOPPED: Final[str] = "daemon.bridge.stopped"
+BRIDGE_STOP_FAILED: Final[str] = "daemon.bridge.stop_failed"
+BRIDGE_KEPT: Final[str] = "daemon.bridge.kept"
 
 STATE_SAMPLE: Final[str] = "state.sample"
 

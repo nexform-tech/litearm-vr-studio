@@ -14,6 +14,12 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__, activation, fatal, obs
+from .bridge import (
+    BridgeManager,
+    DEFAULT_READY_PORT,
+    NO_SUCH_PORT,
+    keep_requested,
+)
 from .instance import find_running, focus as focus_running
 from .obs import handlers as obs_handlers
 from .obs import schema as obs_schema
@@ -34,6 +40,21 @@ def _log_level(value: str) -> str:
     if name not in obs_schema.SEVERITY_NUMBERS:
         raise argparse.ArgumentTypeError(f"未知日志级别 {value!r}")
     return name
+
+
+def _bridge_port_default() -> int:
+    """桥的 WebSocket 端口: 环境变量 `BRIDGE_PORT` 优先, 否则 8765。
+
+    桥自己也读 `BRIDGE_PORT`; 命令式启动或自定义端口的单元必须两边一致, 否则
+    判活/等就绪会看错端口。`--bridge-port` 显式给出时以它为准。
+    """
+    raw = (os.environ.get("BRIDGE_PORT") or "").strip()
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return DEFAULT_READY_PORT
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -107,6 +128,23 @@ def build_parser() -> argparse.ArgumentParser:
                         " --fake 下是本地假件, 不连桥)")
     p.add_argument("--vr-endpoint", default=None, metavar="tcp/HOST:PORT",
                    help=f"VR 桥的 zenoh 端点 (默认 {VR_DEFAULT_ENDPOINT}; --fake 下无意义)")
+
+    # ── VR 桥的生命周期 (issue #11) ─────────────────────────────────────────
+    p.add_argument("--no-bridge", action="store_true",
+                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时"
+                        "只停本次自己拉起的那一份; 已在运行的桥不归本程序管)")
+    p.add_argument("--keep-bridge", action="store_true",
+                   help="退出时保留 VR 桥 (等价环境变量 LITEARM_KEEP_BRIDGE=1;"
+                        " 头显脱离界面继续遥操时用)")
+    p.add_argument("--bridge-cmd", default=os.environ.get("LITEARM_VR_BRIDGE_CMD"),
+                   metavar="CMD",
+                   help="用这条命令启动桥 (默认走 systemd 用户级单元 litearm-vr-bridge;"
+                        " 也可用环境变量 LITEARM_VR_BRIDGE_CMD)")
+    p.add_argument("--bridge-port", type=int, default=_bridge_port_default(),
+                   metavar="PORT",
+                   help="桥的 WebSocket 端口 (默认取 BRIDGE_PORT, 否则 "
+                        f"{DEFAULT_READY_PORT}); 命令式启动或自定义端口的单元"
+                        "必须在这里给出同一个值")
     return p
 
 
@@ -124,6 +162,9 @@ _SESSION_SHAPING = (
     "no_gripper", "can_channel", "no_can_setup", "activation_url", "allow_origin",
     # VR 那条通道描述的是"这次要连谁" —— 与 `port` 同理, 显式改过就不该被静默丢掉。
     "no_vr", "vr_endpoint",
+    # 桥的归属也是这次启动形状的一部分: `--no-bridge` 与本程序拉起/停桥的选择不能
+    # 被一个已在跑的实例静默顶掉。
+    "no_bridge", "keep_bridge", "bridge_cmd", "bridge_port",
 )
 
 
@@ -156,6 +197,66 @@ def _reuse_the_running_instance(args: argparse.Namespace,
     else:
         print(f"[litearm-vr-studio-daemon] 它没有窗口可抬起 (无界面运行?); 界面在 {url}")
     return 0
+
+
+def _normalize_port(value: Optional[str]) -> Optional[str]:
+    """空字符串 / 纯空白 = 没给 (`None`); 其它原样返回。
+
+    `--port ""` 以前一处按 falsy 处理 (会去管理桥)、另一处只判 `None`
+    (不设 NO_SUCH_PORT), 结果本进程回头自动发现了串口, 与桥抢。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+#: 视为"本机"的端点主机 (连接远端桥时不管理本地桥)。
+_LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "localhost", "::1", "0.0.0.0"})
+
+
+def _endpoint_is_remote(endpoint: Optional[str]) -> bool:
+    """`tcp/HOST:PORT` 中的 HOST 是否不在本机环回。
+
+    远端桥不归本进程管, 本进程也不该把本地串口让出去 —— 否则本地臂在控制台里
+    也连不上 (远端桥场景, 见 issue #11)。
+    """
+    if not endpoint:
+        return False
+    text = str(endpoint).strip()
+    if "/" in text:
+        text = text.split("/", 1)[1]
+    host, sep, _ = text.rpartition(":")
+    if not sep:
+        host = text
+    host = host.strip().strip("[]").lower()
+    return host not in _LOOPBACK_HOSTS
+
+
+def _build_bridge_manager(args: argparse.Namespace) -> Optional[BridgeManager]:
+    """按本次启动形状决定要不要管理 VR 桥 (issue #11)。
+
+    * `--fake` / `--no-vr`: 没有真桥要连, 不碰。
+    * `--no-bridge`: 显式不管理 (桥由 systemd 常驻、或本来就在另一台机器上)。
+    * 显式 `--port <真设备>`: 本次进程要独占机械臂串口, 与 VR 遥操互斥 —— 不拉桥,
+      并把这条冲突说出来, 否则现场看到的是"桥起了但 follow 拿不到串口"。
+    * 远端 `--vr-endpoint`: 桥不在这台机器上, 同样不碰本地桥, 也不让出本地串口。
+    """
+    if args.fake or args.no_vr or args.no_bridge:
+        return None
+    if args.port and args.port != NO_SUCH_PORT:
+        logging.getLogger("litearm_studio_daemon").warning(
+            "已指定 --port %s: 本进程要独占机械臂串口, 与 VR 遥操互斥; "
+            "本次不拉起 litearm-vr-bridge", args.port)
+        return None
+    if _endpoint_is_remote(getattr(args, "vr_endpoint", None)):
+        logging.getLogger("litearm_studio_daemon").info(
+            "VR 桥在远端 (%s): 本进程不管理本地桥, 也不让出本地串口",
+            args.vr_endpoint)
+        return None
+    return BridgeManager(command=args.bridge_cmd,
+                         keep=args.keep_bridge or keep_requested(),
+                         port=getattr(args, "bridge_port", None))
 
 
 def build_vr_session(args: argparse.Namespace):
@@ -239,6 +340,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     fatal.ensure_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
+    # `--port ""` 与没给等价; 归一化后再参与复用判据与桥的接管判断。
+    args.port = _normalize_port(args.port)
     #: 一份"什么都没指定"的对照 —— 复用判据要拿它逐项比较 (见 `_SESSION_SHAPING`)。
     defaults = parser.parse_args([])
     # 结构化日志 (issue #79): 文件是权威历史, 页面只是它的一个视图。**排在任何有副作用
@@ -277,14 +380,37 @@ def main(argv: Optional[List[str]] = None) -> int:
     reused = _reuse_the_running_instance(args, defaults)
     if reused is not None:
         return reused
-    session = Session(port=args.port, fake=args.fake,
-                      fake_activated=args.fake_activated,
-                      reconnect=not args.no_reconnect,
-                      disable_on_exit=not args.keep_enabled,
-                      activation_url=args.activation_url)
-    gripper = build_gripper_session(args)
-    vr_session = build_vr_session(args)
+    # VR 桥的生命周期 (issue #11): 启动时拉起, 退出时只收自己拉起的那一份。
+    # ⚠ 这一步排在 `_reuse_the_running_instance` **之后**: 复用已有实例时桥归那个
+    # 实例管, 第二个进程不该再起一份或停掉它。
+    bridge = _build_bridge_manager(args)
+    session_port = args.port
+    # ⚠ 构造也放进 `try`: 桥一旦拉起, 后面任何一步抛异常 (包括 Session 构造) 都
+    #   要在 `finally` 里把它收掉 —— 否则退出后它握着头显端口与机械臂串口,
+    #   正是本 issue 要消除的那种"程序没了、东西还占着"。
     try:
+        if bridge is not None:
+            if bridge.start():
+                if args.port is None:
+                    # VR 遥操时那条串口归桥的 follow 服务。本进程不连它, 也就不会与桥抢。
+                    session_port = NO_SUCH_PORT
+                    print("[litearm-vr-studio-daemon] VR 遥操: 机械臂串口交给桥的 follow, "
+                          "本进程不连臂 (需要时用 --port 显式指定)")
+                    obs.info(obs.DAEMON_STARTED,
+                             body=f"VR 桥模式: 本进程不连机械臂串口 ({NO_SUCH_PORT})",
+                             fields={"port": NO_SUCH_PORT,
+                                     "reason": "vr_bridge_owns_serial"})
+            else:
+                # 桥没装 / 起不来 / 没在超时内就绪: 不让出串口, 否则控制台和 VR 都不能用。
+                logging.getLogger("litearm_studio_daemon").warning(
+                    "VR 桥不可用或未就绪: 本进程按普通模式连接机械臂")
+        session = Session(port=session_port, fake=args.fake,
+                          fake_activated=args.fake_activated,
+                          reconnect=not args.no_reconnect,
+                          disable_on_exit=not args.keep_enabled,
+                          activation_url=args.activation_url)
+        gripper = build_gripper_session(args)
+        vr_session = build_vr_session(args)
         asyncio.run(serve(session, gripper=gripper, vr=vr_session, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
@@ -301,6 +427,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        # 先收桥再刷日志: "桥停了"这条记录要落进文件。只停本次自己拉起的
+        # (启动前已在跑的桥归 systemd / 现场管, 见 `bridge` 模块)。
+        if bridge is not None:
+            bridge.stop()
         # 进程退出前把缓冲刷出去: 少了这一步, 最后几条 (往往是"为什么退出") 会丢。
         obs.flush()
         obs.shutdown()

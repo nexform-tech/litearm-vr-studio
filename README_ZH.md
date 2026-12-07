@@ -20,7 +20,7 @@ litearm-vr-studio-daemon  (Python, 只监听本机, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电机
 ```
 
-- **本地程序独占机械臂**：自动发现 USB CDC 设备（或 `--port` 指定），以 50 Hz 从 SDK 的缓存帧推送归一化状态；所有 SDK 调用跑在同一条单线程执行器上。急停与失能走**另一条**通道，运动在途时依然可达。
+- **VR 遥操时机械臂归桥的 follow 服务**：本程序默认**不连** USB CDC 串口（`--port` 可显式覆盖），只经 zenoh 从 `litearm-vr-bridge` 取状态、向它发动作；串口留给桥，双方不抢。启动时自动拉起已安装的桥（systemd 用户级单元），退出时只停**本次自己拉起**的那一份 —— 启动前就在跑的桥不归本程序管。`--no-bridge` 完全不管理桥，`--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` 退出时保留桥让头显继续遥操。
 - **本地程序同时拥有窗口**：提供静态资源，并用**嵌入式窗口**（`pywebview`）显示。所以只有一个进程，也不需要机器上装任何浏览器。**关掉窗口就是退出程序**——机械臂失能、串口释放；刷新页面则不会退出。
 - **只监听 `127.0.0.1`**：换地址只能改代码 —— 把一个能驱动机械臂的接口暴露到局域网是安全事故，不是配置项。
 
@@ -101,6 +101,14 @@ litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整�
 「使能」时固件回的那句 `ERR{0x10,0x08}`。
 
 启动后会打印实际监听的地址（默认 `http://127.0.0.1:49321/`，被占用会自动换端口）并打开窗口。
+
+**VR 桥的接管。** 真机启动时，本程序会先拉起已安装的 `litearm-vr-bridge`（systemd
+用户级单元 `litearm-vr-bridge`），并让守护进程**不连**机械臂串口 —— 那条串口归桥的
+follow 服务。退出时只停**本次自己拉起**的桥；启动前就在跑的桥不接管、也不停。
+`--fake` / `--no-vr` / `--no-bridge` 都不管理桥；`--keep-bridge`（或
+`LITEARM_KEEP_BRIDGE=1`）退出时保留桥；桥不在 systemd 里时用 `--bridge-cmd`
+（或 `LITEARM_VR_BRIDGE_CMD`）给启动命令。桥的机型/装法等配置不在这里写 ——
+在 VR 页右上角的「配置」里改（`config.schema` 由桥下发）。
 
 升级 SDK：切到 `sdk/<repo>` 里新版本的 tag，然后提交更新后的 submodule 指针即可 ——
 `.gitmodules` 加这个指针是两个版本号唯一的落点，开发、CI、`.deb`、Windows 四条构建路径

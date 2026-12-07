@@ -25,7 +25,7 @@ litearm-vr-studio-daemon  (Python, loopback only, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motors
 ```
 
-- **The daemon owns the arm.** It auto-discovers the USB CDC device (or takes `--port`), pushes normalised state at 50 Hz from the SDK's cached frames, and runs every SDK call on a single-threaded executor. Emergency stop and disable run on a separate lane so they stay reachable while a motion is in progress.
+- **In VR teleoperation the arm belongs to the bridge's follow service.** The daemon deliberately **does not open** the USB CDC port (unless you pass `--port`); it reads state from and sends actions to `litearm-vr-bridge` over zenoh, leaving the serial port to the bridge so the two never fight over it. It starts the installed bridge (systemd user unit) on launch and stops only the one **it started** on exit — a bridge that was already running is left alone. `--no-bridge` opts out entirely; `--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` leaves the bridge running so the headset can keep teleoperating.
 - **The daemon also owns the window.** It hosts the built assets and opens an **embedded window** (`pywebview`), so there is one process and no browser to install. **Closing the window ends the program** — the arm is de-energised and the serial port released. Reloading the page does not end it.
 - **Loopback only.** Binding anything else is refused in code — exposing an interface that can drive an arm on a LAN is treated as an incident, not a setting.
 
@@ -160,6 +160,8 @@ make description-locked         # fetch exactly what the lock pins, and verify t
 the link and joint names the viewport drives.
 
 The console prints the URL it bound to (default `http://127.0.0.1:49321/`, auto-incrementing if busy) and opens a window.
+
+**Bridge takeover.** On a real-arm launch the daemon first starts the installed `litearm-vr-bridge` (systemd user unit) and then keeps its own daemon **off** the arm serial port — the bridge's follow service owns it. On exit it stops only the bridge **it started**; a bridge that was already running is not taken over or stopped. `--fake`, `--no-vr` and `--no-bridge` manage no bridge; `--keep-bridge` (or `LITEARM_KEEP_BRIDGE=1`) leaves it running; if the bridge is not a systemd unit here, pass `--bridge-cmd` (or `LITEARM_VR_BRIDGE_CMD`). Machine/mounting settings are not written here — change them from the VR page's **Config** button (the bridge publishes the schema).
 
 **Connecting to the arm is triggered by the UI** — the daemon never starts a connection on its own:
 it waits for the UI to send a `{"t":"connect"}` frame over the WebSocket. Start it before

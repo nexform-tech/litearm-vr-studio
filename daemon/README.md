@@ -80,10 +80,11 @@ litearm-vr-studio-daemon --no-open   # 无界面运行；界面用浏览器连�
 # 离线：用 SDK 的假传输起一个完整会话，不需要任何硬件
 litearm-vr-studio-daemon --fake
 
-# 真机：自动发现 USB CDC 设备（VID:PID 1d50:606f）
+# 真机：默认拉起已安装的 litearm-vr-bridge，机械臂串口交给桥的 follow；
+# 桥没装/起不来时本进程按普通模式自动发现 CDC（VID:PID 1d50:606f）
 litearm-vr-studio-daemon
 
-# 指定串口 / 端口 / 不自动开窗口
+# 控制台自己连机械臂（= 不管理桥）/ 指定 HTTP 端口 / 不自动开窗口
 litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 ```
 
@@ -166,10 +167,25 @@ $ litearm-vr-studio-daemon
 
 **以下选项一旦被显式改过就不复用**（`__main__._SESSION_SHAPING`）：`--fake`、
 `--fake-unactivated`、`--port`、`--ui-dir`、`--keep-enabled`、`--no-reconnect`、
-`--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`。
+`--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`、
+`--no-vr`、`--vr-endpoint`、`--no-bridge`、`--keep-bridge`、`--bridge-cmd`、
+`--bridge-port`。
 它们描述的是"这次要一个什么样的会话"，而复用一个已经在跑的实例等于把它们静默丢掉 ——
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
+
+### VR 桥的生命周期（#11）
+
+默认启动时拉起已安装的 `litearm-vr-bridge`（systemd 用户级单元），等它的 WebSocket
+端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT` 覆盖）就绪后，把机械臂串口交给
+桥的 follow 服务；退出时只停**本次自己拉起**的那份，`--keep-bridge` 保留它。
+
+- 桥没装 / 起不来 / 超时未就绪：不让出串口，本进程按普通模式连接机械臂。
+- `--no-bridge`：完全不管桥（systemd 常驻或桥在另一台机器上）。
+- 显式 `--port <真设备>`：本进程独占串口，与 VR 遥操互斥，不管理桥。
+- 远端 `--vr-endpoint`：桥不在本机，同样不管理本地桥，也不让出本地串口。
+- 命令式启动（`--bridge-cmd`）与自定义端口的单元，必须用 `--bridge-port` /
+  `BRIDGE_PORT` 给出同一个端口，否则判活和等就绪会看错。
 
 ### 退出行为（#14）
 
@@ -340,7 +356,8 @@ remote-api 插件的 router），而守护进程是 Python，`eclipse-zenoh` 一
 # 没有桥、没有头显、没有真机：VR 通道走假件，臂映射卡照样点得动
 litearm-vr-studio-daemon --fake
 
-# 有桥时：默认连本机 tcp/127.0.0.1:7447，桥在别的机器上就指过去
+# 有桥时：默认连本机 tcp/127.0.0.1:7447；桥在别的机器上就指过去
+# （远端端点 = 不管理本地桥，也不让出本地串口）
 litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.20:7447
 
 # 完全不要 VR 通道

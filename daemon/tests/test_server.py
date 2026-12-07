@@ -1147,6 +1147,68 @@ def test_main_does_not_manage_the_bridge_under_fake(monkeypatch) -> None:
     assert "start" not in bridge.events
 
 
+def test_main_keeps_the_arm_when_the_bridge_is_unavailable(monkeypatch, caplog) -> None:
+    """桥没装/起不来 ⇒ 不让出串口; 控制台按普通模式连接机械臂。"""
+    from litearm_studio_daemon import __main__ as cli
+
+    class _UnavailableBridge(_RecordingBridge):
+        def start(self) -> bool:
+            self.events["start"] = True
+            return False
+
+    bridge = _UnavailableBridge()
+    captured = _main_with_stubs(monkeypatch, ["--no-open"], cli, bridge=bridge)
+
+    assert bridge.events["start"] is True
+    assert captured["session"]["port"] is None
+    assert "按普通模式连接机械臂" in caplog.text
+
+
+def test_main_passes_the_configured_bridge_port(monkeypatch) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    _main_with_stubs(monkeypatch, ["--no-open", "--bridge-port", "9123"],
+                     cli, bridge=bridge)
+
+    assert bridge.events["init"]["port"] == 9123
+
+
+def test_main_treats_an_empty_port_as_unspecified(monkeypatch) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    captured = _main_with_stubs(monkeypatch, ["--no-open", "--port", ""],
+                                cli, bridge=bridge)
+
+    assert bridge.events["start"] is True
+    assert captured["session"]["port"] == cli.NO_SUCH_PORT
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (None, None), ("", None), ("   ", None), ("/dev/ttyACM1", "/dev/ttyACM1"),
+])
+def test_normalize_port(raw, expected) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    assert cli._normalize_port(raw) == expected
+
+
+def test_build_bridge_manager_skips_a_remote_vr_endpoint() -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    args = cli.build_parser().parse_args(
+        ["--no-open", "--vr-endpoint", "tcp/192.168.31.20:7447"])
+    assert cli._build_bridge_manager(args) is None
+
+
+def test_build_bridge_manager_manages_the_default_loopback_endpoint() -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    args = cli.build_parser().parse_args(["--no-open"])
+    assert cli._build_bridge_manager(args) is not None
+
+
 # ------------------------------------------------------------ 固件升级的帧
 
 def test_ws_receives_firmware_progress_and_result_frames() -> None:

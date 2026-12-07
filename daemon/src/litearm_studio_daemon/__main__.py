@@ -16,6 +16,7 @@ from typing import List, Optional
 from . import __version__, activation, fatal, obs
 from .bridge import (
     BridgeManager,
+    BridgeStatus,
     DEFAULT_READY_PORT,
     NO_SUCH_PORT,
     keep_requested,
@@ -259,6 +260,33 @@ def _build_bridge_manager(args: argparse.Namespace) -> Optional[BridgeManager]:
                          port=getattr(args, "bridge_port", None))
 
 
+def _bridge_status(args: argparse.Namespace,
+                   bridge: Optional[BridgeManager]) -> dict:
+    """把"这次为什么没有/没有可用的桥"交给页面 (issue #14)。
+
+    有管理器时用它的 `start()` 结局; 没有管理器时按启动形状补一个 —— 判据与
+    `_build_bridge_manager` 同序, 改这里时两处要一起改。返回值是 `vr_conn` 的
+    `bridge` 字段: 页面按 `state` 选文案与可操作命令。
+    """
+    if bridge is not None:
+        # `getattr`: 单测把 BridgeManager 换成只记录起停的假件（没有 status）。
+        status = getattr(bridge, "status", None)
+        return status.as_dict() if status is not None else {"state": "unknown"}
+    if args.no_vr:
+        return BridgeStatus("vr_disabled").as_dict()
+    if args.fake:
+        return BridgeStatus("fake").as_dict()
+    if args.no_bridge:
+        return BridgeStatus("not_managed").as_dict()
+    if args.port and args.port != NO_SUCH_PORT:
+        return BridgeStatus("console_owns_serial", mode="console",
+                            port=args.port).as_dict()
+    if _endpoint_is_remote(getattr(args, "vr_endpoint", None)):
+        return BridgeStatus("remote", mode="remote",
+                            endpoint=args.vr_endpoint).as_dict()
+    return BridgeStatus("unknown").as_dict()
+
+
 def build_vr_session(args: argparse.Namespace):
     """起 VR 通道；本构建没有 zenoh 时返回 ``None``（缺席，不是坏掉）。
 
@@ -414,7 +442,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         asyncio.run(serve(session, gripper=gripper, vr=vr_session, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
-                          allow_origins=args.allow_origin))
+                          allow_origins=args.allow_origin,
+                          bridge_status=_bridge_status(args, bridge)))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。

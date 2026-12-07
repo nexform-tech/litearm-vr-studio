@@ -31,6 +31,7 @@ import signal
 import socket
 import subprocess
 import time
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, List, Optional
 
 from . import obs
@@ -39,6 +40,7 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "BridgeManager",
+    "BridgeStatus",
     "CMD_ENV",
     "KEEP_ENV",
     "NO_SUCH_PORT",
@@ -82,6 +84,32 @@ READY_TIMEOUT_S = 15.0
 
 #: 停命令式进程时等它收尾的上限 (与 systemd 的 stop 预算分开)。
 STOP_TIMEOUT_S = 10.0
+
+
+@dataclass(frozen=True)
+class BridgeStatus:
+    """一次启动的结局 —— 经 `vr_conn` 交给页面, 让"桥不在线"能说出下一步。
+
+    `state` 是稳定的机器可读名 (页面按它选文案与命令):
+
+    * ``not_installed``: 本机既没有 unit, 也没给 `--bridge-cmd`;
+    * ``reused``: 启动前已经在跑, 本次不接管;
+    * ``ready``: 本次拉起并就绪;
+    * ``start_failed``: systemd/Popen 启动失败;
+    * ``ready_timeout``: 拉起了, 但在 `READY_TIMEOUT_S` 内端口未就绪, 已收掉;
+    * ``not_managed`` / ``remote`` / ``console_owns_serial`` / ``fake`` /
+      ``vr_disabled``: 本次启动没有桥管理器, 由 `__main__` 按启动形状填。
+    """
+
+    state: str
+    mode: str = ""
+    port: Optional[int] = None
+    command: Optional[str] = None
+    endpoint: Optional[str] = None
+
+    def as_dict(self) -> dict:
+        """JSON 安全的形状 (`None` 字段保留, 页面按 `state` 取用)。"""
+        return asdict(self)
 
 
 def _resolve_port(port: Optional[int]) -> int:
@@ -142,11 +170,18 @@ class BridgeManager:
         self._started_by_us = False
         #: 只缓存**确定**的答案 (loaded / not-found); 一次临时 systemctl 失败不缓存。
         self._unit_loaded: Optional[bool] = None
+        #: `start()` 的结局; 页面经 `vr_conn` 的 `bridge` 字段读它 (issue #14)。
+        self._status: Optional[BridgeStatus] = None
 
     # ------------------------------------------------------------------ 探询
     @property
     def started_by_us(self) -> bool:
         return self._started_by_us
+
+    @property
+    def status(self) -> Optional[BridgeStatus]:
+        """`start()` 的结局; `None` = 还没跑过。"""
+        return self._status
 
     @property
     def port(self) -> int:
@@ -233,30 +268,39 @@ class BridgeManager:
         if not self.available:
             log.info("VR 桥未安装 (没有 %s 单元, 也没设 %s), 本次由界面自行等待桥上线",
                      self._unit, CMD_ENV)
+            self._status = BridgeStatus("not_installed", mode="none",
+                                        port=self._port, command=self._command)
             return False
+        mode = "command" if self._command is not None else "systemd"
         if self.is_running():
             # 已在跑的不归我们管: 退出时也不去停它 (可能是开机自启或现场手工起的)。
             # 端口可能还在起, VR 通道自己会重连, 不在这里等。
             log.info("VR 桥已在运行, 复用它；本次退出不会停它")
+            self._status = BridgeStatus("reused", mode=mode, port=self._port,
+                                        command=self._command)
             return True
         if self._command is not None:
             started = self._start_command()
-            mode = "command"
         else:
             started = self._start_unit()
-            mode = "systemd"
         if not started:
+            self._status = BridgeStatus("start_failed", mode=mode, port=self._port,
+                                        command=self._command)
             return False
         if self._wait_ready():
             log.info("VR 桥已就绪 (端口 %d)", self._port)
             obs.info(obs.BRIDGE_STARTED, body="VR 桥已就绪",
                      fields={"mode": mode, "port": self._port})
+            self._status = BridgeStatus("ready", mode=mode, port=self._port,
+                                        command=self._command)
             return True
         log.warning("VR 桥已拉起但 %gs 内未在端口 %d 就绪, 收掉本次拉起的那份",
                     READY_TIMEOUT_S, self._port)
         obs.warning(obs.BRIDGE_START_FAILED, body="VR 桥拉起后未就绪",
                     fields={"mode": mode, "port": self._port,
                             "reason": "ready_timeout"})
+        self._status = BridgeStatus("ready_timeout", mode=mode, port=self._port,
+                                    command=self._command)
         self.stop(force=True)
         return False
 

@@ -6,6 +6,7 @@ import { Pill } from '@/components/Pill'
 import { StatCard } from '@/components/StatCard'
 import type { VrLinkView } from './useVrLink'
 import { bridgeCompat, SUPPORTED_BRIDGE_VERSION } from './bridgeCompat'
+import { BRIDGE_LOG_DIR, bridgeHintOf } from './bridgeHint'
 import { formatArmFault, type VrArmView } from './vrLink'
 import type { VrLinkState } from './vrTypes'
 
@@ -44,6 +45,10 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
 
   // 桥报的版本对不对得上这版页面（补丁号不算），见 bridgeCompat
   const compat = bridgeCompat(vm.bridgeVersion)
+  // 桥不在线时把 daemon 的启动结局说成下一步（issue #14）；在线时、以及还没收到
+  // `vr_conn.bridge`（首帧未到 / 旧 daemon）时不出现 —— 不让页面先闪一句"桥不在线"。
+  const bridgeHint =
+    vm.bridgeOnline || vm.bridgeStatus === null ? null : bridgeHintOf(vm.bridgeStatus)
 
   const live = vm.headsetOnline
   const style = stateStyle(vm.linkState, live)
@@ -151,6 +156,39 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
           </Pill>
         ) : null}
       </div>
+
+      {/* 桥不在线：说清是哪一种、下一步抄哪条命令。daemon 的 `vr_conn.bridge`
+          带着启动结局（没装 / 起失败 / 等超时 / 本次不管理 / 远端），见 bridgeHint.ts */}
+      {bridgeHint ? (
+        <div
+          data-testid="vr-bridge-hint"
+          className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2"
+        >
+          <div className="flex items-center gap-2 text-[0.78125rem] font-semibold text-warn">
+            <TriangleAlert size="0.9375rem" className="flex-none" />
+            {t('link.bridgeHintTitle')}
+          </div>
+          <div className="mt-1 text-[0.71875rem] leading-relaxed text-warn">
+            {t(`link.${bridgeHint.messageKey}`, { endpoint: bridgeHint.endpoint ?? '' })}
+          </div>
+          {bridgeHint.commands.length > 0 ? (
+            <div className="mt-1.5 space-y-0.5">
+              {bridgeHint.commands.map((command) => (
+                <code
+                  key={command}
+                  className="block select-all break-all font-mono text-[0.65625rem] text-warn/90"
+                >
+                  {command}
+                </code>
+              ))}
+              <div className="text-[0.65625rem] text-warn/80">
+                {t('link.bridgeHintLogsPath')}{' '}
+                <code className="select-all break-all font-mono">{BRIDGE_LOG_DIR}</code>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 兜底：本项目最重要的安全状态，必须一眼看见 */}
       {vm.fallbackActive ? (

@@ -1209,6 +1209,36 @@ def test_build_bridge_manager_manages_the_default_loopback_endpoint() -> None:
     assert cli._build_bridge_manager(args) is not None
 
 
+def test_bridge_status_marks_each_unmanaged_launch_shape() -> None:
+    """页面靠 `vr_conn.bridge` 选下一步；没有管理器时按启动形状补（issue #14）。"""
+    from litearm_studio_daemon import __main__ as cli
+
+    def status(*argv: str) -> dict:
+        args = cli.build_parser().parse_args(["--no-open", *argv])
+        return cli._bridge_status(args, None)
+
+    assert status("--no-vr")["state"] == "vr_disabled"
+    assert status("--fake")["state"] == "fake"
+    assert status("--no-bridge")["state"] == "not_managed"
+    serial = status("--port", "/dev/ttyACM1")
+    assert serial["state"] == "console_owns_serial"
+    assert serial["port"] == "/dev/ttyACM1"
+    remote = status("--vr-endpoint", "tcp/192.168.31.20:7447")
+    assert remote["state"] == "remote"
+    assert remote["endpoint"] == "tcp/192.168.31.20:7447"
+
+
+def test_bridge_status_uses_the_manager_outcome_when_there_is_one() -> None:
+    from litearm_studio_daemon import __main__ as cli
+    from litearm_studio_daemon.bridge import BridgeStatus
+
+    class _Manager:
+        status = BridgeStatus("ready_timeout", mode="systemd", port=8765)
+
+    args = cli.build_parser().parse_args(["--no-open"])
+    assert cli._bridge_status(args, _Manager())["state"] == "ready_timeout"
+
+
 # ------------------------------------------------------------ 固件升级的帧
 
 def test_ws_receives_firmware_progress_and_result_frames() -> None:

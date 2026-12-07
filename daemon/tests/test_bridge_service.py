@@ -73,6 +73,7 @@ def test_unavailable_when_neither_unit_nor_command() -> None:
     manager = _manager(runner)
     assert manager.available is False
     assert manager.start() is False
+    assert manager.status is not None and manager.status.state == "not_installed"
     manager.stop()
     assert runner.verbs() == ["show"], "单元都没有, 不该去 start/stop"
 
@@ -85,6 +86,7 @@ def test_starts_the_unit_when_it_is_not_running() -> None:
 
     assert manager.start() is True
     assert manager.started_by_us is True
+    assert manager.status is not None and manager.status.state == "ready"
     assert runner.verbs() == ["show", "is-active", "start"]
 
     manager.stop()
@@ -99,6 +101,7 @@ def test_does_not_own_or_stop_a_bridge_that_was_already_running() -> None:
 
     assert manager.start() is True
     assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "reused"
 
     manager.stop()
     assert "stop" not in runner.verbs()
@@ -120,6 +123,7 @@ def test_start_failure_is_reported_and_not_owned() -> None:
 
     assert manager.start() is False
     assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "start_failed"
     manager.stop()
     assert "stop" not in runner.verbs()
 
@@ -180,6 +184,7 @@ def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
 
     assert manager.available is True
     assert manager.start() is True
+    assert manager.status is not None and manager.status.state == "ready"
     assert started == [["some-bridge", "--flag"]]
     assert proc.alive is True
 
@@ -189,6 +194,7 @@ def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
         port_open=lambda port: True, sleep=lambda seconds: None)
     assert manager2.start() is True
     assert manager2.started_by_us is False
+    assert manager2.status is not None and manager2.status.state == "reused"
     assert started == [["some-bridge", "--flag"]]
 
     manager.stop()
@@ -218,6 +224,7 @@ def test_start_fails_and_cleans_up_when_the_port_never_comes_up(monkeypatch) -> 
 
     assert manager.start() is False
     assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "ready_timeout"
     assert "stop" in runner.verbs(), "没就绪的桥要收掉, 别让它继续占端口/串口"
 
 

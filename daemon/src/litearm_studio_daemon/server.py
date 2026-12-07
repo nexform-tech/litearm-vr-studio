@@ -287,8 +287,13 @@ class Daemon:
                  vr: Optional[Any] = None,
                  version: str = __version__,
                  ui_dir: Optional[Path] = None,
-                 allow_origins: Iterable[str] = ()) -> None:
+                 allow_origins: Iterable[str] = (),
+                 bridge_status: Optional[dict] = None) -> None:
         self.session = session
+        #: 本进程启动 VR 桥的结局（`BridgeStatus.as_dict()`，issue #14）。
+        #: 挂在 `vr_conn` 里随连接态一起重播 —— 页面据此把"桥不在线"说成下一步
+        #: （装哪个包、去哪看日志），而不是只留一句"未连接"。
+        self.bridge_status = bridge_status
         #: 夹爪会话 (§3) —— 与臂会话并列, 各推各的帧、各走各的命令白名单。
         #: `None` = 本进程没有夹爪 (非 Linux, 或 `--no-gripper`)。
         self.gripper = gripper
@@ -392,7 +397,12 @@ class Daemon:
         while True:
             await asyncio.sleep(interval)
             if self.clients and self.vr is not None:
-                self.broadcast({"t": "vr_conn", **self.vr.conn_info()})
+                self.broadcast(self._vr_conn_payload())
+
+    def _vr_conn_payload(self) -> dict:
+        """`vr_conn` 的唯一构造点：连接态 + 本进程启动桥的结局。"""
+        return {"t": "vr_conn", **self.vr.conn_info(),
+                "bridge": self.bridge_status}
 
     # ------------------------------------------------------------ 结构化记录 → WS
     def _on_log_record(self, record: dict) -> None:
@@ -624,9 +634,7 @@ class Daemon:
                     })
             if self.vr is not None:
                 # VR 的握手帧与夹爪同构: `vr_conn` 是这条通道连接态的唯一真相。
-                await self._send_direct(ws, client, {
-                    "t": "vr_conn", **self.vr.conn_info(),
-                })
+                await self._send_direct(ws, client, self._vr_conn_payload())
                 for arm_id, snap in sorted(self.vr.snapshots().items()):
                     # 已收到过快照的臂各补一条 —— 新窗口要立刻画出 3D 与链路, 而不是
                     # 等下一拍（桥 10Hz, 最坏 100ms; 双臂时两拍的间隔还不一样）。
@@ -1314,7 +1322,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                allow_origins: Iterable[str] = (),
                focus: Optional[Callable[[], bool]] = None,
                save_path: Optional[Callable[[str], Optional[str]]] = None,
-               pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None) -> FastAPI:
+               pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
+               bridge_status: Optional[dict] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1329,7 +1338,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     """
     resolved = resolve_ui_dir(ui_dir, repo_dist=repo_dist)
     daemon = Daemon(session, gripper=gripper, vr=vr, version=version, ui_dir=resolved,
-                    allow_origins=allow_origins)
+                    allow_origins=allow_origins, bridge_status=bridge_status)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):     # pragma: no cover - 由 TestClient 覆盖
@@ -1597,7 +1606,8 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                 ui_dir: Optional[str] = None, open_browser: bool = True,
                 version: str = __version__,
                 allow_origins: Iterable[str] = (),
-                window_runner: Optional[Callable[..., None]] = None) -> None:
+                window_runner: Optional[Callable[..., None]] = None,
+                bridge_status: Optional[dict] = None) -> None:
     """起 uvicorn, 并在需要时**拥有**应用窗口 (前台阻塞到该退出为止)。
 
     ⚠ **只监听 127.0.0.1** —— 这里强制判据, 越线直接报错退出。
@@ -1646,7 +1656,8 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
     app = create_app(session, gripper=gripper, vr=vr, version=version, ui_dir=ui_dir,
                      allow_origins=allow_origins, focus=_focus,
                      save_path=_export_saver(handles, window=open_browser),
-                     pick_path=_open_picker(handles, window=open_browser))
+                     pick_path=_open_picker(handles, window=open_browser),
+                     bridge_status=bridge_status)
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)

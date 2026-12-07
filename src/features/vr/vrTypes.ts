@@ -5,6 +5,22 @@ export type VrArmSource = 'sim' | 'real'
 /** 桥侧遥操状态机（DESIGN 6.4：IDLE → FOLLOWING → LATCHED / FALLBACK） */
 export type VrLinkState = 'idle' | 'following' | 'latched' | 'fallback'
 
+/**
+ * daemon 启动 VR 桥的结局（`vr_conn.bridge`，issue #14）。
+ *
+ * `state` 是稳定的机器可读名，页面按它选"下一步"文案与命令：
+ * `not_installed` / `start_failed` / `ready_timeout` / `not_managed` / `remote` /
+ * `console_owns_serial` / `reused` / `ready` / `fake` / `vr_disabled` / `unknown`。
+ * `command` 只在命令式启动时有值；`endpoint` 只在远端桥时有值。
+ */
+export type VrBridgeStatus = {
+  state: string
+  mode: string
+  port: number | null
+  command: string | null
+  endpoint: string | null
+}
+
 /** 桥托管的进程详情；页面不再展示，保留在载荷类型里是因为桥仍在推（DESIGN 2.1 / M3） */
 export type VrProcessDetail = {
   status?: string
@@ -72,6 +88,8 @@ export type VrLinkSnapshot = {
   // ── 桥自身 ──
   /** 桥的 WebSocket 是否可达 */
   bridgeOnline: boolean
+  /** daemon 启动桥的结局；null = 旧 daemon 或本次启动没有桥管理器 */
+  bridgeStatus: VrBridgeStatus | null
   bridgeVersion: string
   bridgeUptimeS: number
   /** 桥"收帧→转发"自身耗时（ms），正常 < 1ms；变大即说明桥卡了 */

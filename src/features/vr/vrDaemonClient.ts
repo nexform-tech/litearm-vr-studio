@@ -1,6 +1,6 @@
 import { armClient } from '../../lib/arm/client'
 import type { DaemonSocket } from '../../lib/arm/socket'
-import type { VrBridgeSnapshot, VrConfigSchema } from './vrTypes'
+import type { VrBridgeSnapshot, VrBridgeStatus, VrConfigSchema } from './vrTypes'
 
 /**
  * VR 通道客户端 —— 走 daemon，不再自己连桥。
@@ -56,6 +56,8 @@ function asObject(value: unknown): Json | null {
 export class VrDaemonClient {
   private socket: DaemonSocket
   private connValue: VrConnInfo | null = null
+  /** 本进程启动桥的结局（`vr_conn.bridge`）；断线后清空（见 onLifecycle）。 */
+  private bridgeValue: VrBridgeStatus | null = null
   private snapshots = new Map<string, VrBridgeSnapshot>()
   private armStates = new Map<string, Json>()
   private gripStates = new Map<string, Json>()
@@ -79,6 +81,16 @@ export class VrDaemonClient {
         arms: Array.isArray(msg.arms) ? (msg.arms as string[]) : [],
         error: typeof msg.error === 'string' ? msg.error : null,
       }
+      const bridge = asObject(msg.bridge)
+      this.bridgeValue = bridge
+        ? {
+            state: typeof bridge.state === 'string' ? bridge.state : 'unknown',
+            mode: typeof bridge.mode === 'string' ? bridge.mode : '',
+            port: typeof bridge.port === 'number' ? bridge.port : null,
+            command: typeof bridge.command === 'string' ? bridge.command : null,
+            endpoint: typeof bridge.endpoint === 'string' ? bridge.endpoint : null,
+          }
+        : null
       // 连接态是"整页都在看"的东西：不节流
       this.notify()
     })
@@ -89,6 +101,7 @@ export class VrDaemonClient {
     // 已经断掉之后继续显示读数（重连握手时 daemon 会重发 `vr_conn` 与已收到的快照）。
     socket.onLifecycle(() => {
       this.connValue = null
+      this.bridgeValue = null
       this.snapshots.clear()
       this.armStates.clear()
       this.gripStates.clear()
@@ -109,6 +122,11 @@ export class VrDaemonClient {
 
   get conn(): VrConnInfo | null {
     return this.connValue
+  }
+
+  /** 本进程启动桥的结局；null = 还没收到 `vr_conn`（或旧 daemon 没发这一段）。 */
+  get bridgeStatus(): VrBridgeStatus | null {
+    return this.bridgeValue
   }
 
   /** 认到快照的臂（排序后稳定，页面按它渲染几条）。 */

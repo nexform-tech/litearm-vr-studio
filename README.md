@@ -25,7 +25,7 @@ litearm-vr-studio-daemon  (Python, loopback only, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motors
 ```
 
-- **In VR teleoperation the arm belongs to the bridge's follow service.** The daemon deliberately **does not open** the USB CDC port (unless you pass `--port`); it reads state from and sends actions to `litearm-vr-bridge` over zenoh, leaving the serial port to the bridge so the two never fight over it. It starts the installed bridge (systemd user unit) on launch and stops only the one **it started** on exit — a bridge that was already running is left alone. `--no-bridge` opts out entirely; `--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` leaves the bridge running so the headset can keep teleoperating.
+- **In VR teleoperation the arm belongs to the bridge's follow service.** When the bridge is available, the daemon deliberately **does not open** the USB CDC port (unless you pass `--port`); it reads state from and sends actions to `litearm-vr-bridge` over zenoh, leaving the serial port to the bridge so the two never fight over it. It starts the installed bridge (systemd user unit) on launch, waits for its WebSocket port (default 8765; `--bridge-port` / `BRIDGE_PORT`), and stops only the one **it started** on exit — a bridge that was already running is left alone. If the bridge is not installed or never becomes ready, the console falls back to normal USB auto-discovery so it still works. `--no-bridge` opts out entirely; `--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` leaves the bridge running so the headset can keep teleoperating.
 - **The daemon also owns the window.** It hosts the built assets and opens an **embedded window** (`pywebview`), so there is one process and no browser to install. **Closing the window ends the program** — the arm is de-energised and the serial port released. Reloading the page does not end it.
 - **Loopback only.** Binding anything else is refused in code — exposing an interface that can drive an arm on a LAN is treated as an incident, not a setting.
 
@@ -108,7 +108,7 @@ pnpm install && pnpm build         # build the UI the daemon will serve
 litearm-vr-studio-daemon --fake       # offline: full session on the SDK's fake transport, no hardware
 # litearm-vr-studio-daemon --fake --fake-unactivated   # no hardware, and the device is UNLICENSED:
 #                                                   # the activation panel and its signup form show up
-# litearm-vr-studio-daemon            # real arm: auto-discovers the USB CDC device
+# litearm-vr-studio-daemon            # real arm: starts the installed VR bridge; falls back to USB auto-discovery
 # litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 ```
 
@@ -161,7 +161,7 @@ the link and joint names the viewport drives.
 
 The console prints the URL it bound to (default `http://127.0.0.1:49321/`, auto-incrementing if busy) and opens a window.
 
-**Bridge takeover.** On a real-arm launch the daemon first starts the installed `litearm-vr-bridge` (systemd user unit) and then keeps its own daemon **off** the arm serial port — the bridge's follow service owns it. On exit it stops only the bridge **it started**; a bridge that was already running is not taken over or stopped. `--fake`, `--no-vr` and `--no-bridge` manage no bridge; `--keep-bridge` (or `LITEARM_KEEP_BRIDGE=1`) leaves it running; if the bridge is not a systemd unit here, pass `--bridge-cmd` (or `LITEARM_VR_BRIDGE_CMD`). Machine/mounting settings are not written here — change them from the VR page's **Config** button (the bridge publishes the schema).
+**Bridge takeover.** On a real-arm launch the daemon first starts the installed `litearm-vr-bridge` (systemd user unit), waits for its WebSocket port to become ready, and then keeps its own daemon **off** the arm serial port — the bridge's follow service owns it. If the bridge is not installed or never becomes ready, the console keeps the serial and falls back to normal USB auto-discovery. On exit it stops only the bridge **it started**; a bridge that was already running is not taken over or stopped. `--fake`, `--no-vr` and `--no-bridge` manage no bridge; `--keep-bridge` (or `LITEARM_KEEP_BRIDGE=1`) leaves it running; if the bridge is not a systemd unit here, pass `--bridge-cmd` (or `LITEARM_VR_BRIDGE_CMD`); a bridge whose WebSocket port is not 8765 needs `--bridge-port` (or `BRIDGE_PORT`). Machine/mounting settings are not written here — change them from the VR page's **Config** button (the bridge publishes the schema).
 
 **Connecting to the arm is triggered by the UI** — the daemon never starts a connection on its own:
 it waits for the UI to send a `{"t":"connect"}` frame over the WebSocket. Start it before
@@ -225,7 +225,7 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 sha256sum -c "litearm-vr-studio-${version}-linux-amd64.sha256"
 chmod +x "litearm-vr-studio-${version}-linux-amd64"
 ./"litearm-vr-studio-${version}-linux-amd64" --fake     # offline, no hardware
-./"litearm-vr-studio-${version}-linux-amd64"            # real arm, USB auto-discovery
+./"litearm-vr-studio-${version}-linux-amd64"            # real arm: starts the installed VR bridge (USB fallback)
 ```
 
 [docs/INSTALL.md](docs/INSTALL.md) covers the requirements, the serial-port permission and

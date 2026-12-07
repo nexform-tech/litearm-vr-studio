@@ -80,8 +80,11 @@ _SYSTEMCTL_ACTION_TIMEOUT_S = 45.0
 #: 拉起桥之后等 WebSocket 端口就绪的上限。桥是常驻进程, 冷启动通常 1s 内。
 READY_TIMEOUT_S = 15.0
 
-#: 停命令式进程时等它收尾的上限 (与 systemd 的 stop 预算分开)。
-STOP_TIMEOUT_S = 10.0
+#: 停命令式进程时等它收尾的上限。桥的 `close()` 与 systemd 那条路是同一份收尾逻辑:
+#: 每臂 1.5s latch + 每个受管进程最多 5s, 而受管进程各自在独立 session 里 —— 主进程
+#: 被强杀之后兜底杀不到它们。10s 不够走完, 给到与 `TimeoutStopSec=30` 同一个量级的
+#: 45s; 真到超时才 SIGKILL 主进程。
+STOP_TIMEOUT_S = 45.0
 
 
 def _resolve_port(port: Optional[int]) -> int:

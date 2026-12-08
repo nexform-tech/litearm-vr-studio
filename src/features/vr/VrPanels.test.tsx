@@ -232,6 +232,61 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(screen.getAllByText('未连接')).toHaveLength(5)
     // 转发耗时/丢弃/拦截都得是空，不然会被当成链路在跑
     expect(screen.queryByText(/^v0\./)).toBeNull()
+    // 还没收到 `vr_conn.bridge`：不抢先说"桥起不来"（首帧未到 / 旧 daemon）
+    expect(screen.queryByTestId('vr-bridge-hint')).toBeNull()
+  })
+
+  it('桥起不来：按 daemon 报的结局给出可抄的命令与日志位置', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'not_installed', mode: 'none', port: 8765,
+            command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('VR 桥不在线')
+    expect(hint.textContent).toContain('systemctl --user start litearm-vr-bridge')
+    expect(hint.textContent).toContain('journalctl --user -u litearm-vr-bridge')
+    expect(hint.textContent).toContain('~/.local/state/litearm-vr-bridge/logs/')
+  })
+
+  it('远端桥：给端点，不给会误导的本机命令', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'remote', mode: 'remote', port: null,
+            command: null, endpoint: 'tcp/192.168.31.20:7447',
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('tcp/192.168.31.20:7447')
+    expect(hint.textContent).not.toContain('systemctl')
+  })
+
+  it('fake：桥不在线是假件的结果，不给修复提示', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'fake', mode: 'none', port: null, command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    expect(screen.queryByTestId('vr-bridge-hint')).toBeNull()
   })
 
   it('桥在、头显不推帧时：徽标报状态机的"待机"，头显那一格自己说未连接', () => {

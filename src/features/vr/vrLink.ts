@@ -147,6 +147,7 @@ export function emptyBridgeFields(): VrBridgeFields {
     framesDropped: 0,
     framesBlocked: 0,
     bridgeOnline: false,
+    bridgeStatus: null,
     bridgeVersion: '',
     bridgeUptimeS: 0,
     forwardCostMs: 0,
@@ -199,6 +200,8 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     framesDropped: Math.round(finite(headset.frames_dropped)),
     framesBlocked: Math.round(finite(headset.frames_blocked)),
     bridgeOnline: Boolean(bridge.online),
+    // 桥自己的快照里没有"daemon 怎么把它拉起来的"；由 `emit` 从 `vr_conn.bridge` 补上
+    bridgeStatus: null,
     bridgeVersion: asString(bridge.version),
     bridgeUptimeS: finite(bridge.uptime_s),
     forwardCostMs: finite(bridge.forward_cost_ms),
@@ -398,10 +401,13 @@ class VrLink {
   private emit() {
     // 每次变更都换一个新对象：useSyncExternalStore 靠引用比较决定是否重渲染
     const ordered = [...this.entries.keys()].sort()
+    // daemon 的启动结局是整机的，不是逐臂的；每条臂的视图都带上同一份
+    const bridgeStatus = vrBridge.bridgeStatus
     this.cachedArms = ordered.map((arm) => {
       const entry = this.entries.get(arm) as ArmEntry
       return {
         ...entry.fields,
+        bridgeStatus,
         q: entry.q ? [...entry.q] : null,
         arm,
         side: entry.side,
@@ -410,8 +416,8 @@ class VrLink {
     })
     const first = ordered.length > 0 ? (this.entries.get(ordered[0]) as ArmEntry) : null
     this.cached = first
-      ? { ...first.fields, q: first.q ? [...first.q] : null }
-      : { ...emptyBridgeFields(), q: null }
+      ? { ...first.fields, bridgeStatus, q: first.q ? [...first.q] : null }
+      : { ...emptyBridgeFields(), bridgeStatus, q: null }
     for (const cb of this.stateListeners) cb()
   }
 }

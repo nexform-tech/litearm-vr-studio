@@ -588,6 +588,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       if (!disposed) scheduleRender()
     }
     manager.onError = (url) => {
+      if (disposed) return
       failedMeshes.push(url)
     }
     manager.onLoad = finalize

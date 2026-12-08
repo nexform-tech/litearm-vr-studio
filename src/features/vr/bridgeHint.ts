@@ -69,6 +69,12 @@ export function bridgeHintOf(status: VrBridgeStatus | null): BridgeHint | null {
         commands: [],
       }
     case 'reused':
+      // 启动前就在跑的桥（systemd 常驻或别人起的）：不是"本程序拉起过"，
+      // 文案不能说成我们起的。
+      return {
+        messageKey: 'bridgeHintReused',
+        commands: [BRIDGE_STATUS_COMMAND, BRIDGE_LOG_COMMAND],
+      }
     case 'ready':
       // 本进程确实把它拉起来过，现在却不可达：查服务与日志。
       return {

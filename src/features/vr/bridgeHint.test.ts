@@ -13,11 +13,12 @@ describe('bridgeHintOf', () => {
     expect(hint?.commands).toEqual([BRIDGE_START_COMMAND, BRIDGE_LOG_COMMAND])
   })
 
-  it('起失败 / 等超时 / 之前拉起过：是三种不同的下一步', () => {
+  it('起失败 / 等超时 / 之前拉起过：是几种不同的下一步', () => {
     expect(bridgeHintOf(status('start_failed'))?.messageKey).toBe('bridgeHintStartFailed')
     expect(bridgeHintOf(status('ready_timeout'))?.messageKey).toBe('bridgeHintReadyTimeout')
     expect(bridgeHintOf(status('ready'))?.messageKey).toBe('bridgeHintLost')
-    expect(bridgeHintOf(status('reused'))?.messageKey).toBe('bridgeHintLost')
+    // 复用别处已经在跑的桥：不能说成"本程序之前拉起过"
+    expect(bridgeHintOf(status('reused'))?.messageKey).toBe('bridgeHintReused')
   })
 
   it('命令式启动：用配置的那条命令，不硬编码 systemd', () => {

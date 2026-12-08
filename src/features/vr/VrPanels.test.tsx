@@ -161,6 +161,33 @@ describe('VR 面板 · 真实固件渲染', () => {
 
     expect(screen.getByText(/已停止或急停过/)).toBeTruthy()
     expect(screen.queryByText(/只改页面状态/)).toBeNull()
+    // 会话已停：开始可点，停止不可点
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('控制面板：会话开着但没按 grip 时，开始禁用、停止可用（issue #18）', () => {
+    // teleop.start 已接受、头显在线、grip 没按：following=false，但会话仍然是开的
+    const active = {
+      ...SNAP_STOPPED,
+      link: { ...SNAP_STOPPED.link!, enabled: true, state: 'latched', rearm_required: false },
+    }
+    const vm = viewOf(active)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.linkEnabled).toBe(true)
+    expect(vm.following).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('控制面板：头显掉线进入兜底后仍能从页面停止遥操', () => {
+    const vm = viewOf(SNAP_FALLBACK)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.fallbackActive).toBe(true)
+    expect(vm.linkEnabled).toBe(true)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('控制面板：上位机侧在控时给出互斥提示并拦住"开始遥操"', () => {

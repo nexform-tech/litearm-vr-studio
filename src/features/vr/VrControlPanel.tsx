@@ -23,6 +23,11 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const consoleActivity = ownership.console.activity
   // 两条链路互斥：只要上位机侧正在驱动机械臂，就不能从这一页再开一路控制
   const blocked = ownership.conflict || ownership.console.inControl
+  // 会话是否开着看 `link.enabled`（teleop.start 之后为真，stop/急停才转假），
+  // **不是** `following` —— 那个只有按住 grip 才为真；松手、头显掉线（fallback）
+  // 期间会话仍然开着，停止按钮必须能点（issue #18）。
+  // `following` 兜底：老桥不报 `enabled` 时，正在跟随本身就说明会话开着。
+  const sessionActive = vm.linkEnabled || vm.following
   const ownerLabel = t(`control.owner_${ownership.owner}`)
   const ownerColor =
     ownership.owner === 'vr'
@@ -84,7 +89,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
         <div className="flex gap-2">
           <Button
             type="button"
-            disabled={unavailable || offline || vm.following || blocked}
+            disabled={unavailable || offline || sessionActive || blocked}
             onClick={vm.startFollow}
             title={blocked ? t('control.consoleBusyHint') : undefined}
             className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
@@ -94,7 +99,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
           <Button
             type="button"
             variant="outline"
-            disabled={unavailable || !vm.following}
+            disabled={unavailable || !sessionActive}
             onClick={vm.stopFollow}
             className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
           >

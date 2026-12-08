@@ -244,7 +244,7 @@ async function main() {
         warn(`cannot reach ${REPO} (${reason(error)}) — using the locked ${lock.ref}`)
         return
       }
-      die(`cannot reach ${REPO} and nothing usable is on disk: ${reason(error)}\n       a first build needs network access`)
+      die(`cannot reach ${REPO} and nothing usable is on disk: ${reason(error)}\n       a first build needs network access; set LITEARM_DESCRIPTION_BASE_URL / LITEARM_DESCRIPTION_GIT_URL to a reachable mirror`)
     }
   }
   if (LOCKED && REQUESTED_REF && lock?.ref !== REQUESTED_REF) {
@@ -315,7 +315,7 @@ async function main() {
       warn(`cannot fetch ${ref} (${reason(error)}) — continuing with the model already on disk`)
       return
     }
-    die(`cannot fetch ${ref}: ${reason(error)}\n       nothing usable is on disk either; a first build needs network access`)
+    die(`cannot fetch ${ref}: ${reason(error)}\n       nothing usable is on disk either; a first build needs network access — set LITEARM_DESCRIPTION_BASE_URL / LITEARM_DESCRIPTION_GIT_URL to a reachable mirror`)
   }
 
   // ---- verify, then record --------------------------------------

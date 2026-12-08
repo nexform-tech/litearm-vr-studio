@@ -1,12 +1,14 @@
-// Materialises the robot model (URDF + meshes) that the 3D viewport serves.
+// Fetches the robot model (URDF + meshes) into `.cache/description/`.
 //
-// Who reads this: anyone asking where `public/description/` comes from. It is **not in
-// git** — this script produces it, and `pnpm dev` / `pnpm build` / `pnpm test` all run it
-// first. The model belongs to another repository we do not own:
+// Who reads this: anyone asking where the model comes from. The package is **not in git** —
+// this script downloads it, and `pnpm dev` / `pnpm build` / `pnpm test` all run it first.
+// It keeps the **upstream bytes** the lock pins; `scripts/build-description.mjs` then
+// derives the much smaller preview that actually ships in `public/description/`. The model
+// belongs to another repository we do not own:
 //
 //     https://github.com/nexform-tech/litearm-description    (package SE/litearm_description)
 //
-// Two modes, and the difference is the whole point:
+// Three modes, and the difference is the whole point:
 //
 //   track (default)  resolve the newest upstream tag, use it, and rewrite
 //                    `description.lock.json` when it moved. Local builds follow upstream,
@@ -17,12 +19,18 @@
 //                    hashes. `make deb` and the release workflow run this way: same tree,
 //                    same package. The lock pins **content**, not just a ref name, because
 //                    upstream can move a tag.
+//   check            (`--check`, or LITEARM_DESCRIPTION_MODE=check) only compare the ref the
+//                    lock pins with the newest upstream tag. No downloads, no writes.
+//                    Exit 0 when they match, 1 when the lock is behind, 2 when upstream
+//                    cannot be asked. The scheduled freshness job and the release gate run
+//                    this; a stale lock is how a release shipped the old model before.
 //
 //   node scripts/fetch-description.mjs                # newest tag, update the lock
 //   node scripts/fetch-description.mjs --locked       # exactly what the lock pins
+//   node scripts/fetch-description.mjs --check        # is the lock behind upstream?
 //   node scripts/fetch-description.mjs --ref v2.0.0   # one specific ref, lock untouched
 //
-// Environment: LITEARM_DESCRIPTION_REF, LITEARM_DESCRIPTION_MODE (track|locked),
+// Environment: LITEARM_DESCRIPTION_REF, LITEARM_DESCRIPTION_MODE (track|locked|check),
 // LITEARM_DESCRIPTION_REPO, LITEARM_DESCRIPTION_QUIET, and the three a mirror needs —
 // LITEARM_DESCRIPTION_GIT_URL (the tag list), LITEARM_DESCRIPTION_BASE_URL (the files).
 //
@@ -39,7 +47,8 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const OUT = join(ROOT, 'public', 'description')
+/** The raw upstream package. `build-description.mjs` derives `public/description/` from it. */
+const OUT = join(ROOT, '.cache', 'description')
 const LOCK_PATH = join(ROOT, 'description.lock.json')
 const MARKER = join(OUT, '.model.json')
 
@@ -52,6 +61,7 @@ const BASE_URL = (process.env.LITEARM_DESCRIPTION_BASE_URL || `https://raw.githu
 const GIT_URL = process.env.LITEARM_DESCRIPTION_GIT_URL || `https://github.com/${REPO}.git`
 
 const LOCKED = process.argv.includes('--locked') || process.env.LITEARM_DESCRIPTION_MODE === 'locked'
+const CHECK = process.argv.includes('--check') || process.env.LITEARM_DESCRIPTION_MODE === 'check'
 const QUIET = process.argv.includes('--quiet') || process.env.LITEARM_DESCRIPTION_QUIET === '1'
 const say = (msg) => { if (!QUIET) process.stderr.write(`[description] ${msg}\n`) }
 const warn = (msg) => process.stderr.write(`[description] ${msg}\n`)
@@ -94,6 +104,36 @@ async function newestTag() {
     .sort((a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2])
   if (!versions.length) throw new Error(`no version tags in https://github.com/${REPO}`)
   return versions.at(-1).ref
+}
+
+/**
+ * `--check`: compare the lock's ref with the newest upstream tag, without touching the
+ * network beyond `git ls-remote` and without writing anything. Exit codes are the
+ * interface: 0 up to date, 1 stale, 2 upstream could not be asked. CI distinguishes 1
+ * ("open an issue") from 2 ("the check itself is broken").
+ */
+async function check() {
+  const lock = readJson(LOCK_PATH)
+  if (!lock) {
+    process.stderr.write('[description] error: --check needs description.lock.json; run without --check once to create it\n')
+    process.exit(2)
+  }
+  let latest
+  try {
+    latest = await newestTag()
+  } catch (error) {
+    process.stderr.write(`[description] cannot reach ${REPO} to compare tags: ${reason(error)}\n`)
+    process.exit(2)
+  }
+  if (latest === lock.ref) {
+    say(`${lock.ref} is the newest upstream tag`)
+    return
+  }
+  process.stderr.write(
+    `[description] stale: description.lock.json pins ${lock.ref}, upstream newest tag is ${latest}\n` +
+      `[description] run \`node scripts/fetch-description.mjs\` or \`make description\`, then commit description.lock.json\n`,
+  )
+  process.exit(1)
 }
 
 /** Every `meshes/...` the URDF's visuals and collisions point at, in document order. */
@@ -171,15 +211,20 @@ const total = (bytes) => Object.values(bytes).reduce((sum, n) => sum + n, 0)
 const summary = (files, bytes) => `${Object.keys(files).length} files, ${mb(total(bytes))}`
 
 /**
- * What is on disk, where it came from, and how big each file is. Served at
- * `/description/.model.json`: it is the only way to tell which model a built package carries,
- * and the sizes are what let a later run report a byte delta instead of a new total.
+ * What is on disk, where it came from, and how big each file is. `build-description.mjs`
+ * copies this into `public/description/.model.json`, which is served and is the only way to
+ * tell which model a built package carries; the sizes are what let a later run report a
+ * byte delta instead of a new total.
  */
 function writeMarker(ref, files, bytes) {
   writeFileSync(MARKER, `${JSON.stringify({ ref, repo: REPO, path: PACKAGE_DIR, source: BASE_URL, files, bytes }, null, 2)}\n`)
 }
 
 async function main() {
+  if (CHECK) {
+    await check()
+    return
+  }
   const lock = readJson(LOCK_PATH)
   const marker = readJson(MARKER)
 
@@ -215,8 +260,8 @@ async function main() {
     say(`${ref} is already in place (${Object.keys(expected).length} files)`)
     // The bytes are right, but the marker can still name an older ref: it is written after
     // the files, so an interrupted run — or a build from an older checkout — leaves it
-    // behind. It ships at `/description/.model.json`, where a stale one misreports which
-    // model the package contains.
+    // behind. `build-description.mjs` carries the ref into the served marker, where a stale
+    // one would misreport which model the package contains.
     if (marker?.ref !== ref) {
       writeMarker(ref, expected, Object.fromEntries(Object.entries(expected).map(([path]) => [path, localCopy(path).bytes])))
     }

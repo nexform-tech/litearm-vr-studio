@@ -180,9 +180,9 @@ export class VrDaemonClient {
    * 返回"通道通不通"——回执是异步的（`lastReceipt` / `lastActionError`），桥不在时
    * 调用方照旧该把按钮禁用。
    *
-   * `payload` 原样进请求体（daemon 那边不解释、桥那边按动作自己读）—— 这三个动作今天
-   * 不带参数，留着是为了下一个带参的动作不必再改一遍这条通路（以前这里把它丢掉了，
-   * 那种"参数明明传了却没生效"的错最难查）。
+   * `payload` 原样进请求体（daemon 那边不解释、桥那边按动作自己读）—— 今天
+   * `teleop.start` 用它传 `viewer`（Studio 有 3D 预览，按次要无头），另两个不带参数；
+   * 这条通路要留着，否则"参数明明传了却没生效"的错最难查。
    */
   sendAction = (action: string, payload?: Record<string, unknown>): boolean => {
     const method = ACTIONS[action]

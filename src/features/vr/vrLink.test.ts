@@ -35,6 +35,7 @@ const fake = vi.hoisted(() => {
     snapshots: new Map<string, VrBridgeSnapshot>(),
     armStates: new Map<string, Record<string, unknown>>(),
     listeners: new Set<() => void>(),
+    actions: [] as { action: string; payload?: Record<string, unknown> }[],
   }
   return {
     state,
@@ -56,7 +57,10 @@ const fake = vi.hoisted(() => {
       },
       start: () => {},
       stop: () => {},
-      sendAction: () => true,
+      sendAction: (action: string, payload?: Record<string, unknown>) => {
+        state.actions.push({ action, payload })
+        return true
+      },
     },
     feed: (next: {
       online: boolean
@@ -426,5 +430,15 @@ describe('vrLink · 逐臂视图', () => {
 
     offA()
     offB()
+  })
+})
+
+describe('vrLink · 遥操开关', () => {
+  it('开始遥操带上 viewer=none：Studio 自己就是那个视图，桥别再弹窗口', () => {
+    fake.state.actions.length = 0
+    vrLink.startFollow()
+    expect(fake.state.actions).toEqual([
+      { action: 'teleop.start', payload: { viewer: 'none' } },
+    ])
   })
 })

@@ -328,7 +328,9 @@ class VrLink {
   }
 
   startFollow = () => {
-    vrBridge.sendAction('teleop.start')
+    // viewer=none：Studio 自己有 3D 预览，不让桥再拉起一个 pybullet 窗口。
+    // 只影响本次拉起；桥那边的部署配置（machine.viewer）不变，别的调用方照旧。
+    vrBridge.sendAction('teleop.start', { viewer: 'none' })
   }
 
   stopFollow = () => {

@@ -155,7 +155,9 @@ export function emptyBridgeFields(): VrBridgeFields {
     teleopConnected: false,
     statusClients: 0,
     linkState: 'idle',
-    linkEnabled: true,
+    // 没有快照就没有会话；不要写成 true —— 那会把"不知道"变成"遥操已开始"，
+    // 开始按钮永久禁用。
+    linkEnabled: false,
     forwardEnabled: true,
     rearmRequired: false,
     fallbackActive: false,
@@ -211,7 +213,10 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     teleopConnected: Boolean(bridge.teleop_connected),
     statusClients: Math.round(finite(bridge.clients?.status)),
     linkState: linkStateOf(link.state, headset.following ? 'following' : 'idle'),
-    linkEnabled: link.enabled ?? true,
+    // 会话开关：桥报 `link.enabled`（teleop.start 之后为真，stop/急停才转假）。
+    // 老桥没有这个字段时按"未开始"处理 —— Start 保持可点（重发是幂等的），
+    // 而不是拿 true 把 Start 永久锁死。
+    linkEnabled: link.enabled ?? false,
     forwardEnabled: link.forward_enabled ?? true,
     rearmRequired: Boolean(link.rearm_required),
     fallbackActive: Boolean(fallback.active),

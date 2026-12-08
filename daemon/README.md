@@ -176,9 +176,10 @@ $ litearm-vr-studio-daemon
 
 ### VR 桥的生命周期（#11）
 
-默认启动时拉起已安装的 `litearm-vr-bridge`（systemd 用户级单元），等它的 WebSocket
-端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT` 覆盖）就绪后，把机械臂串口交给
-桥的 follow 服务；退出时只停**本次自己拉起**的那份，`--keep-bridge` 保留它。
+默认启动时拉起已安装的 `litearm-vr-bridge`（systemd 用户级单元），拉起后等它的 WebSocket
+端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT` 覆盖）就绪（已在跑的桥直接复用、
+不再等），把机械臂串口交给桥的 follow 服务；退出时只停**本次自己拉起**的那份，
+`--keep-bridge` 保留它。
 
 - 桥没装 / 起不来 / 超时未就绪：不让出串口，本进程按普通模式连接机械臂。
 - `--no-bridge`：完全不管桥（systemd 常驻或桥在另一台机器上）。

@@ -75,15 +75,20 @@ DEFAULT_READY_PORT = 8765
 #: 立刻报错, 这里只是兜底。
 _SYSTEMCTL_TIMEOUT_S = 6.0
 
-#: `systemctl start/stop` 的等待上限。桥的单元自己写了 `TimeoutStopSec=30`,
-#: 收尾还要每臂 1.5s latch + 每受管进程最多 5s; 6s 明显不够, 45s 留出余量。
-_SYSTEMCTL_ACTION_TIMEOUT_S = 45.0
+#: systemd 单元自己写了 `TimeoutStopSec=30`，收尾还要每臂 1.5s latch + 每受管进程
+#: 最多 5s；6s 明显不够。命令式启动停进程走的是**同一份收尾逻辑**，所以两处共用
+#: 这个预算，别再各写一个 45 让它们迟早漂开。
+_SHUTDOWN_BUDGET_S = 45.0
+_SYSTEMCTL_ACTION_TIMEOUT_S = _SHUTDOWN_BUDGET_S
 
 #: 拉起桥之后等 WebSocket 端口就绪的上限。桥是常驻进程, 冷启动通常 1s 内。
 READY_TIMEOUT_S = 15.0
 
-#: 停命令式进程时等它收尾的上限 (与 systemd 的 stop 预算分开)。
-STOP_TIMEOUT_S = 10.0
+#: 停命令式进程时等它收尾的上限。桥的 `close()` 与 systemd 那条路是同一份收尾逻辑:
+#: 每臂 1.5s latch + 每个受管进程最多 5s, 而受管进程各自在独立 session 里 —— 主进程
+#: 被强杀之后兜底杀不到它们。10s 不够走完, 给到与 `TimeoutStopSec=30` 同一个量级的
+#: 45s; 真到超时才 SIGKILL 主进程。
+STOP_TIMEOUT_S = _SHUTDOWN_BUDGET_S
 
 
 @dataclass(frozen=True)

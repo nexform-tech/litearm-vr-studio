@@ -20,7 +20,7 @@ litearm-vr-studio-daemon  (Python, 只监听本机, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电机
 ```
 
-- **VR 遥操时机械臂归桥的 follow 服务**：本程序默认**不连** USB CDC 串口（`--port` 可显式覆盖），只经 zenoh 从 `litearm-vr-bridge` 取状态、向它发动作；串口留给桥，双方不抢。启动时自动拉起已安装的桥（systemd 用户级单元），退出时只停**本次自己拉起**的那一份 —— 启动前就在跑的桥不归本程序管。`--no-bridge` 完全不管理桥，`--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` 退出时保留桥让头显继续遥操。
+- **VR 遥操时机械臂归桥的 follow 服务**：桥可用时，本程序**不连** USB CDC 串口（`--port` 可显式覆盖），只经 zenoh 从 `litearm-vr-bridge` 取状态、向它发动作；串口留给桥，双方不抢。启动时自动拉起已安装的桥（systemd 用户级单元），拉起后等它的 WebSocket 端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT`）就绪；启动前就在跑的桥直接复用、不再等（VR 通道会自己重连），退出时也只停**本次自己拉起**的那一份 —— 启动前就在跑的桥不归本程序管。桥没装或一直没就绪时，控制台回退到普通 USB 自动发现，保证自己还能用。`--no-bridge` 完全不管理桥，`--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` 退出时保留桥让头显继续遥操。
 - **本地程序同时拥有窗口**：提供静态资源，并用**嵌入式窗口**（`pywebview`）显示。所以只有一个进程，也不需要机器上装任何浏览器。**关掉窗口就是退出程序**——机械臂失能、串口释放；刷新页面则不会退出。
 - **只监听 `127.0.0.1`**：换地址只能改代码 —— 把一个能驱动机械臂的接口暴露到局域网是安全事故，不是配置项。
 
@@ -92,7 +92,7 @@ pnpm install && pnpm build         # 构建本地程序要托管的界面
 litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会话，不碰硬件
 # litearm-vr-studio-daemon --fake --fake-unactivated   # 不碰硬件，而且这台假设备**未激活**：
 #                                                   # 「设置 → 授权激活」会显示注册表单
-# litearm-vr-studio-daemon            # 真机：自动发现 USB CDC 设备
+# litearm-vr-studio-daemon            # 真机：拉起已装的 VR 桥；起不来则回退 USB 自动发现
 # litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 ```
 
@@ -103,11 +103,13 @@ litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整�
 启动后会打印实际监听的地址（默认 `http://127.0.0.1:49321/`，被占用会自动换端口）并打开窗口。
 
 **VR 桥的接管。** 真机启动时，本程序会先拉起已安装的 `litearm-vr-bridge`（systemd
-用户级单元 `litearm-vr-bridge`），并让守护进程**不连**机械臂串口 —— 那条串口归桥的
-follow 服务。退出时只停**本次自己拉起**的桥；启动前就在跑的桥不接管、也不停。
-`--fake` / `--no-vr` / `--no-bridge` 都不管理桥；`--keep-bridge`（或
+用户级单元 `litearm-vr-bridge`），拉起后等它的 WebSocket 端口就绪（已在跑的桥直接复用、不再等），再让守护进程**不连**
+机械臂串口 —— 那条串口归桥的 follow 服务。桥没装或一直没就绪时，控制台保留串口并
+回退到普通 USB 自动发现。退出时只停**本次自己拉起**的桥；启动前就在跑的桥不接管、
+也不停。`--fake` / `--no-vr` / `--no-bridge` 都不管理桥；`--keep-bridge`（或
 `LITEARM_KEEP_BRIDGE=1`）退出时保留桥；桥不在 systemd 里时用 `--bridge-cmd`
-（或 `LITEARM_VR_BRIDGE_CMD`）给启动命令。桥的机型/装法等配置不在这里写 ——
+（或 `LITEARM_VR_BRIDGE_CMD`）给启动命令；桥的 WebSocket 端口不是 8765 时用
+`--bridge-port`（或 `BRIDGE_PORT`）。桥的机型/装法等配置不在这里写 ——
 在 VR 页右上角的「配置」里改（`config.schema` 由桥下发）。
 
 升级 SDK：切到 `sdk/<repo>` 里新版本的 tag，然后提交更新后的 submodule 指针即可 ——
@@ -206,7 +208,7 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 sha256sum -c "litearm-vr-studio-${version}-linux-amd64.sha256"   # 输出 ...: OK
 chmod +x "litearm-vr-studio-${version}-linux-amd64"
 ./"litearm-vr-studio-${version}-linux-amd64" --fake     # 离线，不碰硬件
-./"litearm-vr-studio-${version}-linux-amd64"            # 真机，自动发现 USB 设备
+./"litearm-vr-studio-${version}-linux-amd64"            # 真机：拉起已装的 VR 桥（起不来则回退 USB）
 ```
 
 完整的环境要求、串口权限与首次激活步骤见 [docs/INSTALL_ZH.md](docs/INSTALL_ZH.md)。

@@ -5,15 +5,17 @@ VR 页的 3D 预览在认到两条臂时加载它（`src/features/vr/VrPreviewPa
 
 ## 它为什么在这里，而不是跟另一份一样构建时拉取
 
-机械臂自己那份模型（`public/description/`）是 `scripts/fetch-description.mjs` 在每次
-dev/build/test 前从 `nexform-tech/litearm-description` 拉的，版本由 `description.lock.json`
-钉住。**那个仓库里没有双臂这份**（截至 v2.0.0 只有单臂的 `litearm_description.urdf`），
-而 VR 页要画的就是双臂现场：两条**侧装**臂（两个 mount joint 都是 `roll=-90°`）挂在同一根
-立柱上。所以这里先带一份，等它进了上游描述包再换成拉取。
+机械臂自己那份模型（`public/description/`）是每次 dev/build/test 前由
+`scripts/fetch-description.mjs` 从 `nexform-tech/litearm-description` 拉到
+`.cache/description/`、再由 `scripts/build-description.mjs` 减面成预览的，版本由
+`description.lock.json` 钉住。**那个仓库里没有双臂这份**（单臂包 `SE/litearm_description`
+只有 `litearm_description.urdf`），而 VR 页要画的就是双臂现场：两条**侧装**臂
+（两个 mount joint 都是 `roll=-90°`）挂在同一根立柱上。所以这里先带一份，等它进了上游
+描述包再换成拉取。
 
 - 来源：`litearm-vr`（metavr）的 `dual_litearm_column_description/`
-- 网格：`meshes_lowpoly/`（9.6 MB）。完整网格是 63 MB —— 预览用不上那个精度，
-  而应用里已有的那份模型是 61 MB，再翻一倍不像话。
+- 网格：`meshes_lowpoly/`（9.6 MB）。完整网格是 63 MB —— 预览用不上那个精度；
+  单臂那份的原始网格同样是 61 MB，减面后才约 6.5 MB，这里也不该是未减面的原版。
 - URDF 保持原样（`package://dual_litearm_column_description/meshes/…`）：视口把任何
   包名都解析到这个目录（见 `RobotViewport` 里"用函数而不是查表"那段注释）。
 

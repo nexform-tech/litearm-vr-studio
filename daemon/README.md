@@ -29,10 +29,11 @@ litearm-python ──USB CDC (1d50:606f)──> STM32 ──CAN──> 电机
 - `fastapi` / `uvicorn`（随本包安装）
 - `pyusb` + `libusb-package`（随本包安装）—— 固件升级的 USB 烧录引擎。
   **Windows 上另外需要 ST 的 WinUSB 驱动**（这是系统驱动，不是 Python 包，见「固件升级」一节）。
-- **界面里的机器人模型**（`dist/description/`，约 60 MiB）由 `pnpm build` 在构建时从
-  [litearm-description](https://github.com/nexform-tech/litearm-description) 取回，不入本仓；
-  首次构建需要网络。守护进程只负责把 `dist/` 整个托管出去，模型的部分它不参与 ——
-  取回与钉版本见[主 README 的「机器人模型」一节](../README.md#the-robot-model)。
+- **界面里的机器人模型**（`dist/description/`，约 6 MiB）由 `pnpm build` 在构建时从
+  [litearm-description](https://github.com/nexform-tech/litearm-description) 取回约 60 MiB
+  的原始模型，再减面成预览后放进 `dist/`；原始模型与预览都不入本仓，首次构建需要网络。
+  守护进程只负责把 `dist/` 整个托管出去，模型的部分它不参与 ——
+  取回、钉版本与减面见[主 README 的「机器人模型」一节](../README.md#the-robot-model)。
 - **两个 SDK 都不在 PyPI 上**（`litearm` / `litegrip`），它们以 git submodule 的形式
   随本仓（`sdk/`，版本由 tag 钉住），在仓库根目录一条命令取回并安装：
 

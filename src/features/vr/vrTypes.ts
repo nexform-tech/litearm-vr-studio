@@ -74,8 +74,13 @@ export type VrLinkSnapshot = {
   latencyMs: number
   /** 头显时钟与上位机不可比：上面的数是相对窗口内最小值的增量，不是绝对延迟 */
   latencyEstimated: boolean
-  /** 距上一帧的时间（ms） */
-  sinceFrameMs: number
+  /**
+   * 距上一帧的时间（ms）；null = 没有可报的帧龄（头显离线，或桥还没收到过帧）。
+   *
+   * 桥的 `headset.last_frame_age_ms` 是"距桥上次收帧"的原始年龄，头显断开后它会一直
+   * 增长（桥是常驻进程）。页面只在线且收到过帧时显示它；原始值留在桥快照里供排障。
+   */
+  sinceFrameMs: number | null
   /** 累计收到的帧数 */
   frames: number
   /** 已转发给 metavr 的帧数 */

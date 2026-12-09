@@ -324,6 +324,22 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(screen.getByText('未连接')).toBeTruthy()
     // 数据源那一行照常：桥是连着的
     expect(screen.getByText('数据源 · litearm-vr-bridge')).toBeTruthy()
+    // 桥从未收到过帧：距上一帧写"—"，而不是假的 0 ms
+    const since = screen.getByText('距上一帧').parentElement
+    expect(since?.textContent).toBe('距上一帧—')
+  })
+
+  it('头显离线：距上一帧写"—"，不把桥那边不断增长的年龄端出来', () => {
+    // 桥是常驻进程，头显断开后 last_frame_age_ms 会一直涨（现场见过 18.5 h）
+    const offline = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, online: false, last_frame_age_ms: 66_744_142 },
+    }
+    render(<VrLinkPanel vm={viewOf(offline)} />)
+
+    const since = screen.getByText('距上一帧').parentElement
+    expect(since?.textContent).toBe('距上一帧—')
+    expect(since?.textContent).not.toContain('66')
   })
 
   it('控制面板：三个按钮全禁用', () => {

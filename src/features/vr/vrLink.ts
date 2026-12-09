@@ -73,6 +73,23 @@ function asString(value: unknown, fallback = ''): string {
 }
 
 /**
+ * 距上一帧的年龄（ms）；null = 现在没有一个**有意义**的帧龄可报。
+ *
+ * 桥是常驻进程：头显断开后它照样推 `vr_status`，`last_frame_age_ms` 会一直涨，涨到
+ * 几千万毫秒。那个数本身没错，但它描述的是"桥上一次收到帧是多久以前"，不是"链路现在
+ * 的帧龄"——界面关掉也不会让桥停下，再打开时直接端出一个失控的计数器。所以只在头显
+ * **在线**且桥确实收到过帧（`last_frame_ts` 非空）时给出数字；离线与"从未收到帧"
+ * 一律是 null，页面显示"—"。原始值仍在桥的快照里 (`last_frame_age_ms`)，排障时去那里看。
+ */
+function sinceFrameMsOf(headset: VrBridgeSnapshot['headset']): number | null {
+  if (!headset?.online || headset.last_frame_ts == null) return null
+  const raw = headset.last_frame_age_ms
+  if (raw == null) return null // ⚠ Number(null) === 0，不先挡掉就会变成假的 0 ms
+  const age = Number(raw)
+  return Number.isFinite(age) ? Math.round(age) : null
+}
+
+/**
  * 真机状态（上游汇总服务按臂发的 `ArmStatus`）→ 页面那几个"臂"字段。
  *
  * ⚠ **臂的字段只有一个来源，就是这里**。桥的快照里那段 `arm` 只剩身份与去处
@@ -141,7 +158,7 @@ export function emptyBridgeFields(): VrBridgeFields {
     fps: 0,
     latencyMs: 0,
     latencyEstimated: false,
-    sinceFrameMs: 0,
+    sinceFrameMs: null,
     frames: 0,
     framesForwarded: 0,
     framesDropped: 0,
@@ -196,7 +213,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     fps: finite(headset.fps),
     latencyMs: finite(headset.latency_ms),
     latencyEstimated: Boolean(headset.latency_estimated),
-    sinceFrameMs: Math.round(finite(headset.last_frame_age_ms)),
+    sinceFrameMs: sinceFrameMsOf(headset),
     frames: Math.round(finite(headset.frames)),
     framesForwarded: Math.round(finite(headset.frames_forwarded)),
     framesDropped: Math.round(finite(headset.frames_dropped)),

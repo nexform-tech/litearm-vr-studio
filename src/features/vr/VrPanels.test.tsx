@@ -283,6 +283,25 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(hint.textContent).toContain('~/.local/state/litearm-vr-bridge/logs/')
   })
 
+  it('端口被别的进程占着：说清是谁占的，不给"启动单元"那种只会继续崩溃的命令', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'port_occupied', mode: 'systemd', port: 8765,
+            command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('端口 8765')
+    expect(hint.textContent).toContain("ss -ltnp 'sport = :8765'")
+    expect(hint.textContent).not.toContain('systemctl --user start')
+  })
+
   it('远端桥：给端点，不给会误导的本机命令', () => {
     render(
       <VrLinkPanel

@@ -40,6 +40,7 @@
     "bridgeHintConsoleOwnsSerial": "本次启动占用了机械臂串口（--port），VR 遥操无法共用。去掉 --port 重新启动，让桥持有串口。",
     "bridgeHintLost": "本程序之前拉起过桥，但现在连不上。查服务状态与日志：",
     "bridgeHintReused": "本程序启动时桥已经在运行，但现在连不上。查服务状态与日志：",
+    "bridgeHintPortOccupied": "端口 {{port}} 已被 litearm-vr-bridge 单元之外的进程占用，本程序没有启动服务——启动只会因 EADDRINUSE 反复崩溃重启。请找出并停止那个进程，或用 --bridge-port / BRIDGE_PORT 换一个空闲端口重新启动：",
     "bridgeHintGeneric": "连不上 VR 桥。确认服务在跑，并查看日志：",
     "bridgeHintLogsPath": "桥日志：",
     "fallbackTitle": "已进入兜底持位",

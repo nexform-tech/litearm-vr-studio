@@ -175,12 +175,21 @@ $ litearm-vr-studio-daemon
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
 
-### VR 桥的生命周期（#11）
+### VR 桥的生命周期（#11、#21）
 
 默认启动时拉起已安装的 `litearm-vr-bridge`（systemd 用户级单元），拉起后等它的 WebSocket
 端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT` 覆盖）就绪（已在跑的桥直接复用、
-不再等），把机械臂串口交给桥的 follow 服务；退出时只停**本次自己拉起**的那份，
+不再等），把机械臂串口交给桥的 follow 服务；退出时只停**本程序拉起**的那份，
 `--keep-bridge` 保留它。
+
+"本程序拉起的"跨会话有效：拉起桥时会在状态目录（Linux 为
+`$XDG_STATE_HOME/litearm-vr-studio/bridge-owner.json`，可用
+`LITEARM_STUDIO_STATE_DIR` 覆盖）写一份归属标记 —— 命令式记 PID + 进程启动时间，
+systemd 记 InvocationID + MainPID。下一次启动先核对标记：进程还在、身份也对得上，
+就是上一次会话留下、本次接管的桥（`vr_conn.bridge.state` 报 `adopted`），退出时收掉；
+对不上就清掉标记，当成别人的桥。systemd 路径的就绪判据是单元自己的 `MainPID` 在监听
+端口，而不是"端口有人答"；端口被单元之外的进程占着时报 `port_occupied`，不启动单元
+（启动只会因 EADDRINUSE 反复崩溃重启），也不把那份桥说成自己的。
 
 - 桥没装 / 起不来 / 超时未就绪：不让出串口，本进程按普通模式连接机械臂。
 - `--no-bridge`：完全不管桥（systemd 常驻或桥在另一台机器上）。

@@ -22,6 +22,8 @@ export type BridgeHint = {
   commands: string[]
   /** 远端桥的端点，供文案插值。 */
   endpoint?: string
+  /** 桥的 WebSocket 端口，供文案与排查命令插值。 */
+  port?: number
 }
 
 /**
@@ -75,6 +77,22 @@ export function bridgeHintOf(status: VrBridgeStatus | null): BridgeHint | null {
         messageKey: 'bridgeHintReused',
         commands: [BRIDGE_STATUS_COMMAND, BRIDGE_LOG_COMMAND],
       }
+    case 'adopted':
+      // 上一次会话拉起、这次被接管：同样是"本程序起过、现在却不可达"。
+      return {
+        messageKey: 'bridgeHintLost',
+        commands: [BRIDGE_STATUS_COMMAND, BRIDGE_LOG_COMMAND],
+      }
+    case 'port_occupied': {
+      // 端口被单元之外的进程占着：不要再给"启动单元"那条命令 —— 它只会继续
+      // EADDRINUSE 崩溃重启。先让操作员看清是谁占着端口。
+      const port = status?.port ?? 8765
+      return {
+        messageKey: 'bridgeHintPortOccupied',
+        commands: [`ss -ltnp 'sport = :${port}'`],
+        port,
+      }
+    }
     case 'ready':
       // 本进程确实把它拉起来过，现在却不可达：查服务与日志。
       return {

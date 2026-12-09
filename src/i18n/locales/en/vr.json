@@ -40,6 +40,7 @@
     "bridgeHintConsoleOwnsSerial": "This launch owns the arm serial port (--port), so VR teleop cannot use the arm. Relaunch without --port to let the bridge own the serial.",
     "bridgeHintLost": "The console started the bridge earlier, but it is not reachable now. Check the service and its logs:",
     "bridgeHintReused": "The bridge was already running when the console started, but it is not reachable now. Check the service and its logs:",
+    "bridgeHintPortOccupied": "Port {{port}} is already in use by a process outside the litearm-vr-bridge unit, so the console did not start the service — it would only crash-loop on EADDRINUSE. Find and stop that process, or relaunch with --bridge-port / BRIDGE_PORT on a free port:",
     "bridgeHintGeneric": "The VR bridge is not reachable. Check that the service is running and read its logs:",
     "bridgeHintLogsPath": "Bridge logs:",
     "fallbackTitle": "Safe hold engaged",

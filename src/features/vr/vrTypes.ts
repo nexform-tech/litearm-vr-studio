@@ -10,7 +10,10 @@ export type VrLinkState = 'idle' | 'following' | 'latched' | 'fallback'
  *
  * `state` 是稳定的机器可读名，页面按它选"下一步"文案与命令：
  * `not_installed` / `start_failed` / `ready_timeout` / `not_managed` / `remote` /
- * `console_owns_serial` / `reused` / `ready` / `fake` / `vr_disabled` / `unknown`。
+ * `console_owns_serial` / `reused` / `adopted` / `ready` / `port_occupied` /
+ * `fake` / `vr_disabled` / `unknown`。
+ * `adopted` = 上一次会话拉起、这次仍在跑的桥，本程序会在退出时停掉它；
+ * `port_occupied` = 端口被单元/标记之外的进程占着（issue #21）。
  * `command` 只在命令式启动时有值；`endpoint` 只在远端桥时有值。
  */
 export type VrBridgeStatus = {

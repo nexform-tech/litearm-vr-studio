@@ -268,6 +268,19 @@ def _process_identity(pid: int) -> Optional[str]:
     return None
 
 
+def _linux_process_state(pid: int) -> Optional[str]:
+    """Linux `/proc/<pid>/stat` 的进程状态字符 (R/S/D/Z/...); 读不到返回 None."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        rest = stat.rsplit(")", 1)[1].split()
+    except IndexError:
+        return None
+    return rest[0] if rest else None
+
+
 def _pid_alive(pid: int) -> Optional[bool]:
     """进程还在不在; 判断不了返回 None (Windows 上按进程是否还列在 tasklist 里)."""
     if pid <= 0:
@@ -281,6 +294,9 @@ def _pid_alive(pid: int) -> Optional[bool]:
             return True
         except OSError:
             return None
+        if sys.platform.startswith("linux") and _linux_process_state(pid) == "Z":
+            # 僵尸已经退出、只剩一个 PID 槽；对归属判断而言就是死了。
+            return False
         return True
     try:
         completed = subprocess.run(
@@ -699,8 +715,10 @@ class BridgeManager:
                 main_pid = _int_or_0(props.get("MainPID"))
                 if main_pid > 0 and self._process_listens(main_pid, self._port) is False:
                     return "foreign_port"
-                if state in _RUNNING_UNIT_STATES or not state:
-                    # 端口归 MainPID (或系统给不出归属判据时的最好努力)。
+                # 只在单元确实 active 且 MainPID 落定时才认就绪。activating /
+                # reloading 期间 MainPID 可能是 0，此时答端口的是谁还不知道；
+                # 把"端口有人答"当成 ready 正是 issue #21 的原始错误。
+                if state in _RUNNING_UNIT_STATES and main_pid > 0:
                     return "ready"
             now = time.monotonic()
             if self._command is None and now >= next_active_check:
@@ -880,11 +898,28 @@ class BridgeManager:
         elif record is not None and record.get("mode") == "command":
             stopped = self._stop_owned_command(record)
         else:
-            stopped = self._stop_unit()
+            expected = (
+                record.get("invocation_id")
+                if record is not None and record.get("mode") == "systemd"
+                else None
+            )
+            stopped = self._stop_unit(expected_invocation=expected)
         if stopped:
             self._clear_owner()
 
-    def _stop_unit(self) -> bool:
+    def _stop_unit(self, *, expected_invocation: Optional[str] = None) -> bool:
+        if expected_invocation:
+            # 接管后单元可能被别处 restart 过；现在跑的那一份不是我们拉起的，
+            # 不能按旧 InvocationID 去停它。
+            props = self._unit_properties("InvocationID")
+            if not props:
+                log.warning("无法核对 %s 的 InvocationID, 本次不停止", self._unit)
+                return False
+            current = props.get("InvocationID") or ""
+            if current and current != expected_invocation:
+                log.info("VR 桥单元已被别处重启 (InvocationID %s != %s), 本次不停止",
+                         current, expected_invocation)
+                return True
         try:
             completed = self._systemctl("stop", self._unit,
                                         timeout=_SYSTEMCTL_ACTION_TIMEOUT_S)

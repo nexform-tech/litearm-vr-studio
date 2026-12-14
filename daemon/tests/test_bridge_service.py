@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -318,6 +321,52 @@ def test_each_port_keeps_its_own_marker(tmp_path) -> None:
         "新端口的启动不能碰旧端口的标记"
     assert manager.owner_file.exists()
     manager.stop()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="zombie detection reads /proc")
+def test_zombie_pid_marker_is_treated_as_dead() -> None:
+    """僵尸进程的 /proc 指纹读不到、但 kill(pid,0) 仍为真；不能把标记留成永久垃圾."""
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.monotonic() + 5.0
+        while bridge_mod._linux_process_state(proc.pid) != "Z":
+            if time.monotonic() >= deadline:
+                pytest.skip("child did not become a zombie in time")
+            time.sleep(0.01)
+
+        manager = _manager(_Runner(loaded=False), command="some-bridge",
+                           port_open=lambda port: True)
+        _seed_owner(manager, mode="command", pid=proc.pid,
+                    identity="test:dead")
+
+        assert manager._adopt_left_over() is False
+        assert not manager.owner_file.exists(), "僵尸进程的旧标记要清掉"
+    finally:
+        proc.wait()
+
+
+def test_stop_does_not_stop_an_adopted_unit_restarted_elsewhere() -> None:
+    """接管后单元被别处 restart: InvocationID 变了, 退出时不能再按旧标记停它."""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+
+    assert manager.start() is True
+    assert manager.started_by_us is True
+
+    runner.invocation_id = "inv-2"
+    manager.stop()
+    assert "stop" not in runner.verbs()
+    assert not manager.owner_file.exists(), "已不是我们的单元, 标记要清掉"
+
+
+def test_wait_ready_does_not_trust_a_foreign_port_when_mainpid_is_unknown() -> None:
+    """activating / MainPID=0 时端口有人答, 也不能宣布就绪 (issue #21 的残留竞态)."""
+    runner = _Runner(loaded=True, active=True, main_pid=0)
+    manager = _manager(runner, port_open=lambda port: True)
+
+    assert manager._wait_ready(timeout_s=0.1) == "timeout"
 
 
 def test_does_not_adopt_a_pid_that_now_belongs_to_another_process(monkeypatch) -> None:

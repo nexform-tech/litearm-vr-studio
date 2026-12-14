@@ -110,8 +110,11 @@ def _seed_owner(manager: BridgeManager, **record) -> Path:
     """写一份"上一次会话留下"的归属标记 (绕过 manager 的写入路径, 模拟跨进程)."""
     path = manager.owner_file
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": 1, "port": manager.port, **record}),
-                    encoding="utf-8")
+    path.write_text(
+        json.dumps({"version": bridge_mod._OWNER_VERSION,
+                    "port": manager.port, **record}),
+        encoding="utf-8",
+    )
     return path
 
 
@@ -258,6 +261,63 @@ def test_adopts_a_command_bridge_left_by_an_earlier_session(monkeypatch) -> None
     manager.stop()
     assert signalled and signalled[0][0] == 4242
     assert not manager.owner_file.exists()
+
+
+def test_does_not_adopt_a_bridge_owned_by_a_live_studio() -> None:
+    """另一个 studio 还在用这条桥: 复用可以, 接管后停掉不行 (review #24)."""
+    runner = _Runner(loaded=False)
+    manager = _manager(runner, command="some-bridge",
+                       port_open=lambda port: True)
+    _seed_owner(manager, mode="command", pid=4242, identity="test:4242",
+                command="some-bridge", owner_pid=9999,
+                owner_identity="test:9999")
+    before = manager.owner_file.read_text(encoding="utf-8")
+
+    assert manager.start() is True
+    assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "reused"
+    assert manager.owner_file.read_text(encoding="utf-8") == before, \
+        "活着的 owner 的标记不能被覆盖"
+
+    manager.stop()
+    assert manager.owner_file.exists(), "不是我们的桥, 退出时不能清标记"
+
+
+def test_owner_marker_records_the_writing_daemon() -> None:
+    """标记要记下写它的 daemon, 下一次会话才知道 owner 是否还活着."""
+    runner = _Runner(loaded=True, active=False)
+    manager = _manager(runner)
+
+    assert manager.start() is True
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == os.getpid()
+    assert record["owner_identity"] == f"test:{os.getpid()}"
+    manager.stop()
+
+
+def test_each_port_keeps_its_own_marker(tmp_path) -> None:
+    """改 --bridge-port 不能覆盖旧端口的标记, 否则旧桥既没停也记不住."""
+    runner = _Runner(loaded=True, active=False)
+    old_manager = BridgeManager(
+        runner=_Runner(loaded=False), port=8766, state_dir=tmp_path,
+        port_open=lambda port: False, sleep=lambda seconds: None,
+        process_identity=lambda pid: f"test:{pid}")
+    old = _seed_owner(old_manager, mode="command", pid=4242,
+                      identity="test:4242")
+    before = old.read_text(encoding="utf-8")
+
+    manager = BridgeManager(
+        runner=runner, port=8765, state_dir=tmp_path,
+        port_open=lambda port: runner.active, sleep=lambda seconds: None,
+        process_listens=lambda pid, port: True,
+        process_identity=lambda pid: f"test:{pid}")
+
+    assert manager.owner_file != old
+    assert manager.start() is True
+    assert old.read_text(encoding="utf-8") == before, \
+        "新端口的启动不能碰旧端口的标记"
+    assert manager.owner_file.exists()
+    manager.stop()
 
 
 def test_does_not_adopt_a_pid_that_now_belongs_to_another_process(monkeypatch) -> None:
@@ -512,7 +572,7 @@ def test_owner_file_lives_under_the_state_dir(tmp_path, monkeypatch) -> None:
     state = tmp_path / "explicit-state"
     monkeypatch.setenv(bridge_mod.STATE_DIR_ENV, str(state))
     manager = BridgeManager(runner=_Runner(loaded=False))
-    assert manager.owner_file == state / bridge_mod.OWNER_FILE_NAME
+    assert manager.owner_file == state / f"bridge-owner-{manager.port}.json"
 
 
 def test_corrupt_owner_file_is_ignored(tmp_path, monkeypatch) -> None:

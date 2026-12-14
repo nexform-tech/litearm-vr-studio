@@ -22,10 +22,12 @@ Windows 单文件 —— 只有前一种看得见仓库里的 shell 脚本。把
 自启、也可能是现场手工起的), 退出时也不去停它。但"本程序拉起过"这件事要能跨进程
 边界活下来: 上一次会话被强杀/崩溃时留下的桥, 下一次会话必须认得出来、并在退出时
 收掉, 否则它永远占着头显端口与机械臂串口。所以拉起桥时写一份**归属标记**
-(:data:`OWNER_FILE_NAME`, 放在 `$XDG_STATE_HOME` 一类的状态目录里):
+(:data:`OWNER_FILE_TEMPLATE`，按端口分文件，放在 `$XDG_STATE_HOME` 一类的状态目录里):
 
-* 命令式: 记 PID + 进程启动时间 (macOS / Windows 各有自己的取法), 下次先核对
-  PID 对应的还是不是那个进程, 再接管;
+* 先记**写标记的 daemon** 的 PID + 进程指纹：owner 还活着时只复用、不接管，
+  避免第二个 studio 把别人正在使用的桥当成残留停掉；
+* 命令式: 再记桥进程的 PID + 进程启动时间 (macOS / Windows 各有自己的取法),
+  下次先核对 PID 对应的还是不是那个进程, 再接管;
 * systemd: 记 InvocationID + MainPID, 下次用 `systemctl show` 对拍 —— 单元被替换
   或重起过就不是我们的。
 
@@ -63,6 +65,7 @@ __all__ = [
     "CMD_ENV",
     "KEEP_ENV",
     "NO_SUCH_PORT",
+    "OWNER_FILE_TEMPLATE",
     "STATE_DIR_ENV",
     "UNIT",
     "keep_requested",
@@ -88,10 +91,11 @@ KEEP_ENV = "LITEARM_KEEP_BRIDGE"
 STATE_DIR_ENV = "LITEARM_STUDIO_STATE_DIR"
 
 #: 归属标记文件名. 内容只记"哪一份桥是本程序拉起的", 不记任何设备或用户数据.
-OWNER_FILE_NAME = "bridge-owner.json"
+OWNER_FILE_NAME = "bridge-owner.json"  # v1 单文件；v2 起按端口分文件
+OWNER_FILE_TEMPLATE = "bridge-owner-{port}.json"
 
 #: 标记格式版本; 读到不认识的版本就当没有 (旧版程序写的标记不能拿来杀进程).
-_OWNER_VERSION = 1
+_OWNER_VERSION = 2
 
 #: 桥默认在听的 WebSocket 端口 (头显那条边)。命令式启动没有 systemd 可以问,
 #: 只能看端口。**不把 zenoh 的 7447 算进来**: 同机的 `litearm-server` 默认也听它,
@@ -427,8 +431,12 @@ class BridgeManager:
 
     @property
     def owner_file(self) -> Path:
-        """归属标记的路径 (测试与排障要看它到底记了什么)。"""
-        return self._state_dir / OWNER_FILE_NAME
+        """本次端口的归属标记路径 (测试与排障要看它到底记了什么)。
+
+        按端口分文件：现场改 `--bridge-port` 时，旧端口那份标记不会被新启动覆盖，
+        旧桥仍然"被记得"，下次用旧端口启动还能接管并收掉它。
+        """
+        return self._state_dir / OWNER_FILE_TEMPLATE.format(port=int(self._port))
 
     def _systemctl(self, *args: str, timeout: float = _SYSTEMCTL_TIMEOUT_S) -> Any:
         return self._run(["systemctl", "--user", *args],
@@ -523,6 +531,13 @@ class BridgeManager:
         """原子地写标记: 崩溃在写一半时, 下次读到的要么是旧标记, 要么是完整的新标记."""
         path = self.owner_file
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        # 记下**写这份标记的 daemon**。下一次会话看到 owner 还活着时不能接管：
+        # 另一个 studio 可能正用着这条桥（review #24 Medium 1）。
+        record = {
+            **record,
+            "owner_pid": os.getpid(),
+            "owner_identity": self._process_identity(os.getpid()),
+        }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(json.dumps({"version": _OWNER_VERSION, **record}),
@@ -543,6 +558,17 @@ class BridgeManager:
         except OSError as exc:
             log.warning("清除 VR 桥归属标记失败 (%s): %s", self.owner_file, exc)
 
+    def _owner_is_live(self, record: Dict[str, Any]) -> bool:
+        """写这份标记的 daemon 是否还活着（按 PID + 进程指纹核对）。"""
+        owner_pid = _int_or_0(record.get("owner_pid"))
+        if owner_pid <= 0:
+            return False
+        identity = record.get("owner_identity")
+        if identity:
+            # 指纹读不到 = 进程已退出 / 僵尸；两种都不该被当成活着的 owner。
+            return self._process_identity(owner_pid) == identity
+        return _pid_alive(owner_pid) is True
+
     def _adopt_left_over(self) -> bool:
         """上一次会话留下的桥还活着就接管它 (退出时收掉); 不是我们的则不动.
 
@@ -555,6 +581,12 @@ class BridgeManager:
             return False
         # 端口不同的标记属于另一套配置; 留着, 别让这次启动把它当垃圾清了。
         if _int_or_0(record.get("port")) != self._port:
+            return False
+        owner_pid = _int_or_0(record.get("owner_pid"))
+        if owner_pid > 0 and owner_pid != os.getpid() and self._owner_is_live(record):
+            # 另一个 studio 还在用这条桥：复用可以，但绝不能接管后在它退出时停掉。
+            log.info("VR 桥由仍在运行的 studio (pid %d) 管理, 本次复用而不接管",
+                     owner_pid)
             return False
         mode = record.get("mode")
         if mode == "command":

@@ -183,11 +183,13 @@ $ litearm-vr-studio-daemon
 `--keep-bridge` 保留它。
 
 "本程序拉起的"跨会话有效：拉起桥时会在状态目录（Linux 为
-`$XDG_STATE_HOME/litearm-vr-studio/bridge-owner.json`，可用
-`LITEARM_STUDIO_STATE_DIR` 覆盖）写一份归属标记 —— 命令式记 PID + 进程启动时间，
-systemd 记 InvocationID + MainPID。下一次启动先核对标记：进程还在、身份也对得上，
-就是上一次会话留下、本次接管的桥（`vr_conn.bridge.state` 报 `adopted`），退出时收掉；
-对不上就清掉标记，当成别人的桥。systemd 路径的就绪判据是单元自己的 `MainPID` 在监听
+`$XDG_STATE_HOME/litearm-vr-studio/bridge-owner-<端口>.json`，可用
+`LITEARM_STUDIO_STATE_DIR` 覆盖）写一份归属标记 —— 先记写标记的 daemon 的
+PID + 进程指纹，再记桥本身：命令式记 PID + 进程启动时间，systemd 记
+InvocationID + MainPID。下一次启动先核对标记：owner daemon 还活着就只复用、
+不接管；owner 已退出且桥的进程/单元身份对得上，才是上一次会话留下、本次接管的桥
+（`vr_conn.bridge.state` 报 `adopted`），退出时收掉；对不上就清掉标记，当成别人的桥。
+标记按端口分文件，所以改 `--bridge-port` 不会覆盖旧端口的记录。systemd 路径的就绪判据是单元自己的 `MainPID` 在监听
 端口，而不是"端口有人答"；端口被单元之外的进程占着时报 `port_occupied`，不启动单元
 （启动只会因 EADDRINUSE 反复崩溃重启），也不把那份桥说成自己的。
 

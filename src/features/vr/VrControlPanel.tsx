@@ -110,7 +110,9 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
 
       {vm.rearmRequired || vm.fallbackActive ? (
         <div className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.71875rem] text-warn">
-          {t('control.rearmHint')}
+          {vm.recenterRequired && !vm.fallbackActive
+            ? t('control.recenterHint')
+            : t('control.rearmHint')}
         </div>
       ) : null}
     </Card>

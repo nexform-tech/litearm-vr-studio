@@ -234,7 +234,18 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
         </div>
       ) : null}
 
-      {vm.rearmRequired && !vm.fallbackActive ? (
+      {/* 重定位：头显换了坐标系，必须重新按 grip 才回到跟随。优先于通用的 rearm 提示，
+          否则操作者会以为是自己按过停止/急停。 */}
+      {vm.recenterRequired && !vm.fallbackActive ? (
+        <div
+          data-testid="vr-recenter-hint"
+          className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.71875rem] text-warn"
+        >
+          {t('link.recenterHint')}
+        </div>
+      ) : null}
+
+      {vm.rearmRequired && !vm.recenterRequired && !vm.fallbackActive ? (
         <div className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.71875rem] text-warn">
           {t('link.rearmHint')}
         </div>

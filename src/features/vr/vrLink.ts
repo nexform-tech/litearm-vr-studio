@@ -160,6 +160,8 @@ export function emptyBridgeFields(): VrBridgeFields {
     linkEnabled: false,
     forwardEnabled: true,
     rearmRequired: false,
+    recenterRequired: false,
+    recenterCount: 0,
     fallbackActive: false,
     fallbackReason: null,
     fallbackGuardEnabled: true,
@@ -219,6 +221,11 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     linkEnabled: link.enabled ?? false,
     forwardEnabled: link.forward_enabled ?? true,
     rearmRequired: Boolean(link.rearm_required),
+    // 老桥没有这两个字段；新桥同时发 link.recenter_required 与 headset.recenter_pending。
+    recenterRequired: Boolean(
+      link.recenter_required ?? headset.recenter_pending,
+    ),
+    recenterCount: Math.round(finite(link.recenter_count)),
     fallbackActive: Boolean(fallback.active),
     fallbackReason: typeof fallback.reason === 'string' ? fallback.reason : null,
     fallbackGuardEnabled: fallback.guard_enabled ?? true,

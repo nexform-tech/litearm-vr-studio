@@ -52,6 +52,7 @@
     "versionMismatchHint": "桥报的是 {{version}}，而这一版页面是对着 {{supported}} 写的：有些字段的解读可能已经过时，把其中一边升到同一版本再对齐。",
     "guardOff": "兜底已关闭（桥侧 FALLBACK_ENABLED=0）：超过 {{ms}} ms 没有新帧也不会自动持位",
     "rearmHint": "需重新按一次右手 grip（松 → 按）才会恢复跟随",
+    "recenterHint": "头显已重定位：跟踪坐标系变了。松开再按一次 grip，重新锚定后才会恢复跟随",
     "sourceBridge": "数据源 · litearm-vr-bridge"
   },
   "load": {
@@ -108,7 +109,8 @@
     "consoleActivityStopping": "正在停止",
     "conflictTitle": "两条链路同时在控机械臂",
     "conflictBody": "桥报 VR 侧在跟随，同时上位机侧也在驱动机械臂。两条链路互斥，同一批电机不能被两个控制器同时占用 —— 立即停掉其中一侧，并确认机械臂状态。",
-    "rearmHint": "已停止或急停过：重新按 grip 才会恢复跟随"
+    "rearmHint": "已停止或急停过：重新按 grip 才会恢复跟随",
+    "recenterHint": "头显已重定位：松开再按 grip 才会恢复跟随"
   },
   "manifest": {
     "title": "臂映射",

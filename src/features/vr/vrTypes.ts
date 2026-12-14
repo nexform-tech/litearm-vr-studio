@@ -109,6 +109,10 @@ export type VrLinkSnapshot = {
   forwardEnabled: boolean
   /** 是否必须重新按 grip 才会恢复跟随（停止/急停/兜底之后） */
   rearmRequired: boolean
+  /** 头显重定位后、还没重新按 grip：提示要明确说"重定位"而不是"停止/急停" */
+  recenterRequired: boolean
+  /** 本次桥进程收到的重定位次数（诊断用） */
+  recenterCount: number
   fallbackActive: boolean
   fallbackReason: string | null
   /** 兜底是否启用（桥侧 FALLBACK_ENABLED；关掉后无帧超时只记事件、不自动 latch） */
@@ -235,6 +239,10 @@ export type VrBridgeSnapshot = {
     following?: boolean
     grip?: boolean
     tracked?: boolean
+    /** 头显最近一帧报的 `recenter` 计数器；`null`/缺失 = 旧客户端没有这个字段 */
+    recenter?: number | null
+    /** 头显重定位后、操作者重新按 grip 之前为 true */
+    recenter_pending?: boolean
     frames?: number
     bad_frames?: number
     frames_forwarded?: number
@@ -283,6 +291,10 @@ export type VrBridgeSnapshot = {
     enabled?: boolean
     forward_enabled?: boolean
     rearm_required?: boolean
+    /** 重定位后尚未重新按 grip（与 `rearm_required` 同时为真） */
+    recenter_required?: boolean
+    /** 本次桥进程收到的重定位次数 */
+    recenter_count?: number
     warn_ms?: number
     fallback_ms?: number
   }

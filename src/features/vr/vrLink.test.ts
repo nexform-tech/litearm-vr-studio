@@ -149,6 +149,37 @@ describe('mapBridgeSnapshot · 安全状态', () => {
     expect(fields.headsetOnline).toBe(true)
     expect(fields.framesBlocked).toBeGreaterThan(0)
   })
+
+  it('头显重定位后：recenter 待办与通用 rearm 都置位，计数可见', () => {
+    const fields = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        grip: false,
+        recenter: 2,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        rearm_required: true,
+        recenter_required: true,
+        recenter_count: 2,
+      },
+    })
+
+    expect(fields.recenterRequired).toBe(true)
+    expect(fields.rearmRequired).toBe(true)
+    expect(fields.recenterCount).toBe(2)
+    expect(fields.following).toBe(false)
+  })
+
+  it('老桥没有 recenter 字段：不误报重定位', () => {
+    const fields = mapBridgeSnapshot(SNAP_FOLLOWING)
+
+    expect(fields.recenterRequired).toBe(false)
+    expect(fields.recenterCount).toBe(0)
+  })
 })
 
 describe('字段缺失 / 桥换版本时的健壮性', () => {
@@ -184,6 +215,8 @@ describe('字段缺失 / 桥换版本时的健壮性', () => {
     expect(empty.framesForwarded).toBe(0)
     expect(empty.bridgeVersion).toBe('')
     expect(empty.linkState).toBe('idle')
+    expect(empty.recenterRequired).toBe(false)
+    expect(empty.recenterCount).toBe(0)
   })
 })
 

@@ -131,6 +131,52 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(screen.getByText(/需重新按一次右手 grip/)).toBeTruthy()
   })
 
+  it('重定位后：链路卡说"头显已重定位"，不是停止/急停', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        grip: false,
+        recenter: 1,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        state: 'latched',
+        rearm_required: true,
+        recenter_required: true,
+        recenter_count: 1,
+      },
+    }
+    render(<VrLinkPanel vm={viewOf(snapshot)} />)
+
+    expect(screen.getByTestId('vr-recenter-hint')).toBeTruthy()
+    expect(screen.getByText(/头显已重定位/)).toBeTruthy()
+    expect(screen.queryByText(/已停止或急停过/)).toBeNull()
+  })
+
+  it('重定位后：控制卡的提示也说"重定位"', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        state: 'latched',
+        rearm_required: true,
+        recenter_required: true,
+      },
+    }
+    render(<VrControlPanel vm={viewOf(snapshot)} />)
+
+    expect(screen.getByText(/头显已重定位：松开再按 grip/)).toBeTruthy()
+    expect(screen.queryByText(/已停止或急停过/)).toBeNull()
+  })
+
   it('兜底关闭时按桥的开关说话：写清阈值，不承诺页面上有告警', () => {
     // 桥侧 FALLBACK_ENABLED=0：无帧超时只记事件、不下发 latch，页面没有告警面板可显示
     const snapshot: VrBridgeSnapshot = {

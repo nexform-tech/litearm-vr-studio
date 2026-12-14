@@ -52,6 +52,7 @@
     "versionMismatchHint": "The bridge reports {{version}} while this page is written against {{supported}} — some fields may already be read wrongly. Bring one side up to match.",
     "guardOff": "Fallback is off (FALLBACK_ENABLED=0 on the bridge): no automatic hold even after {{ms}} ms without new frames",
     "rearmHint": "Press the right grip again (release → press) to resume following",
+    "recenterHint": "Headset recentered: the tracking frame changed. Release and press the grip again to re-anchor and resume following",
     "sourceBridge": "Source · litearm-vr-bridge"
   },
   "load": {
@@ -108,7 +109,8 @@
     "consoleActivityStopping": "stopping",
     "conflictTitle": "Both links are driving the arm",
     "conflictBody": "The bridge reports the VR side is following while the console side is also driving the arm. The two links are mutually exclusive — the same motors cannot be commanded by two controllers. Stop one side now and verify the arm state.",
-    "rearmHint": "Stopped or e-stopped: press grip again to resume following"
+    "rearmHint": "Stopped or e-stopped: press grip again to resume following",
+    "recenterHint": "Headset recentered: release and press grip again to resume following"
   },
   "manifest": {
     "title": "Arm mapping",

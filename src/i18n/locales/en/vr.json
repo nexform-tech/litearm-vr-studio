@@ -110,7 +110,9 @@
     "conflictTitle": "Both links are driving the arm",
     "conflictBody": "The bridge reports the VR side is following while the console side is also driving the arm. The two links are mutually exclusive — the same motors cannot be commanded by two controllers. Stop one side now and verify the arm state.",
     "rearmHint": "Stopped or e-stopped: press grip again to resume following",
-    "recenterHint": "Headset recentered: release and press grip again to resume following"
+    "recenterHint": "Headset recentered: release and press grip again to resume following",
+    "actionFailedTitle": "The bridge rejected the action",
+    "notStarted": "Teleop has not started yet — press Start Teleop to launch teleop and the follow server."
   },
   "manifest": {
     "title": "Arm mapping",

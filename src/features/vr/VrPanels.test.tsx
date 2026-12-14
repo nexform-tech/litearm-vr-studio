@@ -40,6 +40,7 @@ function viewOf(
   consoleSignals: VrConsoleSignals = CONSOLE_OFFLINE,
   arms: VrArmView[] = [],
   status: ArmStatusFrame | null = ARM_HOLDING,
+  actionError: string | null = null,
 ): VrLinkView {
   const fields = mapBridgeSnapshot(snapshot)
   const armFields = armFieldsOf(status)
@@ -55,6 +56,7 @@ function viewOf(
       bridgeArmState: armFields.armState,
       console: consoleSignals,
     }),
+    actionError,
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
@@ -216,7 +218,13 @@ describe('VR 面板 · 真实固件渲染', () => {
     // teleop.start 已接受、头显在线、grip 没按：following=false，但会话仍然是开的
     const active = {
       ...SNAP_STOPPED,
-      link: { ...SNAP_STOPPED.link!, enabled: true, state: 'latched', rearm_required: false },
+      link: {
+        ...SNAP_STOPPED.link!,
+        enabled: true,
+        forward_enabled: true,
+        state: 'latched',
+        rearm_required: false,
+      },
     }
     const vm = viewOf(active)
     render(<VrControlPanel vm={vm} />)
@@ -225,6 +233,67 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(vm.following).toBe(false)
     expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('控制面板：桥开机 enabled=true 但 teleop 没起时，开始仍可点（issue #27）', () => {
+    // 桥的 governor 开机就报 enabled=true（转发没被停止），但进程全停、teleop 也没订帧。
+    // 旧逻辑把这种情况当"会话开着"，开始按钮永久禁用，一条 teleop.start 都发不出去。
+    const booted = {
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      headset: { ...SNAP_FOLLOWING.headset!, following: false, grip: false },
+      link: {
+        ...SNAP_FOLLOWING.link!,
+        enabled: true,
+        forward_enabled: true,
+        state: 'idle' as const,
+        rearm_required: false,
+      },
+      owner: 'none',
+    }
+    const vm = viewOf(booted)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.linkEnabled).toBe(true)
+    expect(vm.teleopConnected).toBe(false)
+    expect(vm.upstreamRunning).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/遥操尚未开始/)).toBeTruthy()
+  })
+
+  it('控制面板：teleop 没起时按了 grip 也不能把开始锁死（issue #27）', () => {
+    // 桥会按 grip 推断 following，但 teleop 没订上帧——这仍是"遥操没开始"，
+    // 开始要能点（去拉起 teleop），停止也要能点（把桥侧跟随状态停掉）。
+    const gripWithoutTeleop = {
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      headset: { ...SNAP_FOLLOWING.headset!, following: true, grip: true },
+      link: { ...SNAP_FOLLOWING.link!, enabled: true, forward_enabled: true, state: 'following' as const },
+      owner: 'vr',
+    }
+    const vm = viewOf(gripWithoutTeleop)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.following).toBe(true)
+    expect(vm.upstreamRunning).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('控制面板：桥拒绝动作时把原话显示出来（issue #27）', () => {
+    const vm = viewOf(
+      SNAP_STOPPED,
+      CONSOLE_OFFLINE,
+      [],
+      ARM_HOLDING,
+      '进程启动失败 —— follow_server：日志文件打不开: Permission denied',
+    )
+    render(<VrControlPanel vm={vm} />)
+
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByText('桥拒绝了这次动作')).toBeTruthy()
+    expect(screen.getByText(/日志文件打不开/)).toBeTruthy()
   })
 
   it('控制面板：头显掉线进入兜底后仍能从页面停止遥操', () => {

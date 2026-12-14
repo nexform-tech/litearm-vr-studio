@@ -110,7 +110,9 @@
     "conflictTitle": "两条链路同时在控机械臂",
     "conflictBody": "桥报 VR 侧在跟随，同时上位机侧也在驱动机械臂。两条链路互斥，同一批电机不能被两个控制器同时占用 —— 立即停掉其中一侧，并确认机械臂状态。",
     "rearmHint": "已停止或急停过：重新按 grip 才会恢复跟随",
-    "recenterHint": "头显已重定位：松开再按 grip 才会恢复跟随"
+    "recenterHint": "头显已重定位：松开再按 grip 才会恢复跟随",
+    "actionFailedTitle": "桥拒绝了这次动作",
+    "notStarted": "遥操尚未开始 —— 点“开始遥操”才会拉起 teleop 与跟随服务。"
   },
   "manifest": {
     "title": "臂映射",

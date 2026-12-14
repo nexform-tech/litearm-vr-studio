@@ -16,6 +16,8 @@ export type VrLinkView = VrLinkSnapshot & {
    * （桥看不见上位机链路），见 `vrOwnership.ts`。
    */
   ownership: VrOwnership
+  /** 最近一次开关动作被桥拒绝的原话（桥没回执 / 桥拒绝）；成功后再清空。 */
+  actionError: string | null
   startFollow: () => void
   stopFollow: () => void
   emergencyStop: () => void
@@ -62,6 +64,7 @@ export function useVrLink(): VrLinkView {
     ...snapshot,
     arms,
     ownership,
+    actionError: vrLink.actionError,
     startFollow: vrLink.startFollow,
     stopFollow: vrLink.stopFollow,
     emergencyStop: vrLink.emergencyStop,

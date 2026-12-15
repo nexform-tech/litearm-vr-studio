@@ -990,10 +990,22 @@ class BridgeManager:
     def _systemd_pre_start(self) -> Optional[str]:
         """启动单元之前先分清: 它已经在跑 (reused)、端口被外人占着, 还是该我们起.
 
-        返回 ``"reused"`` / ``"port_occupied"`` / ``None`` (由调用方 start)。
+        返回 ``"reused"`` / ``"port_occupied"`` / ``"start_failed"`` / ``None`` (由调用方 start)。
         """
-        port_open = self._any_ready_port()
+        # 快速重开时，上一份单元可能仍在释放串口和监听端口。
+        # 等停止任务结束再探测端口，避免把旧监听者误判为外部服务。
+        deadline = time.monotonic() + _SHUTDOWN_BUDGET_S
         props = self._unit_properties("ActiveState", "MainPID", "InvocationID")
+        while props.get("ActiveState") == "deactivating":
+            if time.monotonic() >= deadline:
+                log.warning("等待 %s 停止超时，本次不启动", self._unit)
+                return "start_failed"
+            self._sleep(0.2)
+            props = self._unit_properties("ActiveState", "MainPID", "InvocationID")
+            if not props.get("ActiveState"):
+                log.warning("无法确认 %s 已退出停止流程，本次不启动", self._unit)
+                return "start_failed"
+        port_open = self._any_ready_port()
         state = props.get("ActiveState", "")
         main_pid = _int_or_0(props.get("MainPID"))
         running = state in _RUNNING_UNIT_STATES if state else self._unit_active()
@@ -1066,7 +1078,16 @@ class BridgeManager:
         * 端口被单元之外的进程占着: 报 ``port_occupied``, 不乱 start 单元,
           也不把别人的桥当成自己的。
         """
-        if not self.available:
+        # 总线临时不可用时，首次查询没有确定结果。当前启动内重试一次。
+        available = self.available
+        if not available and self._unit_loaded is None:
+            self._sleep(0.2)
+            available = self.available
+            if not available and self._unit_loaded is None:
+                log.warning("重试后仍无法查询 %s 的加载状态", self._unit)
+                self._status = BridgeStatus("start_failed", mode="systemd", port=self._port)
+                return False
+        if not available:
             log.info("VR 桥未安装 (没有 %s 单元, 也没设 %s), 本次由界面自行等待桥上线",
                      self._unit, CMD_ENV)
             self._status = BridgeStatus("not_installed", mode="none",
@@ -1110,6 +1131,9 @@ class BridgeManager:
             started = self._start_command()
         else:
             outcome = self._systemd_pre_start()
+            if outcome == "start_failed":
+                self._status = BridgeStatus("start_failed", mode=mode, port=self._port)
+                return False
             if outcome == "reused":
                 log.info("复用本地 VR 桥单元，退出时核对会话和单元身份")
                 self._status = BridgeStatus("reused", mode=mode, port=self._port,

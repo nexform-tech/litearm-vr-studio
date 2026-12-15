@@ -251,8 +251,7 @@ class VrSession:
 
         顺序与桥自己的 `--ctl down` 一致：`teleop.stop`（先关转发再 latch）→
         逐个 `process.stop`（teleop、各臂的 follow、夹爪服务）。区别是**不停桥
-        进程本身** —— 开机自启的桥归 systemd / 现场管（issue #21），这里只结束它
-        里面的遥操链路（issue #38）。
+        进程本身**。主程序退出时另行核验并停止本地单元（issue #38）。
 
         返回的 ``ok`` 只回答"随遥操拉起的进程是不是都收掉了"（串口因此释放）；
         桥拒绝 `teleop.stop` 时 ``teleop_ok`` 为 false，但下面仍会尝试收进程 ——
@@ -260,6 +259,12 @@ class VrSession:
         true，调用方应如实记下"这次没能释放串口"。快照里遥操根本没在跑时直接返回
         ``skipped``，不向桥发明知其不可达的动作。
         """
+        with self._lock:
+            last = self._last_rx
+        if last is None or time.monotonic() - last > SNAPSHOT_STALE_S:
+            # 不能用过期进程名停止新的会话，也不能断言串口已经释放。
+            return {"ok": False, "unreachable": True, "teleop_ok": False,
+                    "stopped": [], "failed": {}, "error": "没有新鲜快照，等待本地单元收尾"}
         if not self._teleop_active():
             return {"ok": True, "unreachable": False, "teleop_ok": True,
                     "stopped": [], "failed": {}, "error": None, "skipped": True}
@@ -284,7 +289,7 @@ class VrSession:
                                       timeout_s=_release_budget(deadline))
             except VrBridgeUnreachableError as exc:
                 failed[name] = str(exc)
-                break
+                continue
             if receipt.get("ok"):
                 stopped.append(name)
             else:
@@ -297,8 +302,7 @@ class VrSession:
 
         开机自启的桥在没人用过时只有 `status_aggregator` 在跑；此时退出对它发
         `teleop.stop`/`process.stop` 只会得到一连串"未配置/不在跑"的失败，日志里
-        看着像出了故障。没有快照时也按"没在跑"处理 —— 这一页不可能在没收到快照时
-        起过遥操。
+        看着像出了故障。调用前已核对快照新鲜度。
         """
         for snap in self.snapshots().values():
             if not isinstance(snap, dict):

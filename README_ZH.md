@@ -22,7 +22,7 @@ litearm-vr-studio-daemon  (Python, 只监听本机, `daemon/`)
    └── USB CDC ──> STM32（仅兜底：桥不可用或显式 `--port` 时）
 ```
 
-- **VR 链路不经过上位机**：手柄帧走 头显 → `litearm-vr-bridge` → 遥操（IK）→ 跟随服务 → 机械臂。本地程序通过 zenoh（`--vr-endpoint`，默认 `tcp/127.0.0.1:7447`）从桥读取链路状态，起停、急停与配置也从这条路下发。关闭上位机会停掉**本程序拉起**的桥（除非 `--keep-bridge`），遥操链路也随之结束；启动前就在跑的桥不受影响。
+- **VR 链路不经过上位机**：手柄帧走 头显 → `litearm-vr-bridge` → 遥操（IK）→ 跟随服务 → 机械臂。本地程序通过 zenoh（`--vr-endpoint`，默认 `tcp/127.0.0.1:7447`；仅开发/调试——桥必须与本机同机）从桥读取链路状态，起停、急停与配置也从这条路下发。关闭上位机会停掉**本程序拉起**的桥（除非 `--keep-bridge`），遥操链路也随之结束；启动前就在跑的桥不受影响。
 - **VR 遥操时机械臂归桥的 follow 服务**：桥可用时，本程序**不连** USB CDC 串口（`--port` 可显式覆盖），只经 zenoh 从 `litearm-vr-bridge` 取状态、向它发动作；串口留给桥，双方不抢。启动时自动拉起已安装的桥（systemd 用户级单元），拉起后等它的 WebSocket 端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT`）就绪；启动前就在跑的桥直接复用、不再等（VR 通道会自己重连），退出时也只停**本程序拉起**的那一份 —— 启动前就在跑的桥不归本程序管。上一次会话拉起、这次还在跑的桥由归属标记认出来（命令式记 PID + 进程启动时间，systemd 记 InvocationID + MainPID），退出时同样会停掉，除非设了 `--keep-bridge`。端口已被别的进程占着时，本程序报 `port_occupied`，不启动单元（启动只会因 EADDRINUSE 反复崩溃重启），也不去接管那份桥。桥没装或一直没就绪时，控制台回退到普通 USB 自动发现，保证自己还能用。`--no-bridge` 完全不管理桥，`--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` 退出时保留桥让头显继续遥操。
 - **本地程序同时拥有窗口**：提供静态资源，并用**嵌入式窗口**（`pywebview`）显示。所以只有一个进程，也不需要机器上装任何浏览器。**关掉窗口就是退出程序**；本程序拉起的桥也会一起停掉（除非 `--keep-bridge`）。刷新页面则不会退出。
 - **只监听 `127.0.0.1`**：换地址只能改代码 —— 把一个能驱动机械臂的接口暴露到局域网是安全事故，不是配置项。
@@ -91,7 +91,7 @@ pnpm install && pnpm build         # 构建本地程序要托管的界面
 litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会话，不碰硬件
 # litearm-vr-studio-daemon            # 真机：拉起已装的 VR 桥；起不来则回退 USB 自动发现
 # litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
-# litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.139:7447   # 桥在另一台机器
+# litearm-vr-studio-daemon --vr-endpoint tcp/127.0.0.1:7447   # 仅开发/调试；桥必须与本机同机
 ```
 
 `--fake-unactivated` 仍会把假设备变成未激活，但本版没有激活页可走：

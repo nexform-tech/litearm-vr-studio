@@ -30,6 +30,12 @@ The standalone Linux file deliberately has **no extension**, which has two conse
 - Double-clicking it in a file manager either fails with "Untrusted application
   launcher" or opens it as text. Run it from a terminal instead, as § 3.3 shows.
 
+**VR teleoperation needs the bridge on the same machine.** The bridge
+(`litearm-vr-bridge`) ships in the separate `litearm-vr-bundle` package and must be
+installed on the **same machine** as LiteArm VR Studio. Running the bridge on another
+host is not a supported deployment; `--vr-endpoint` exists for development and debugging
+only.
+
 ## 2. Install on Ubuntu or Debian with apt
 
 ### 2.1 Download and verify

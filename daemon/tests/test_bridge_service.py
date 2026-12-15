@@ -298,6 +298,100 @@ def test_owner_marker_records_the_writing_daemon() -> None:
     manager.stop()
 
 
+def test_owner_is_live_checks_pid_and_identity(monkeypatch) -> None:
+    """直接覆盖 live-owner 判据：指纹匹配、指纹不匹配、没有指纹时回落到 PID。"""
+    manager = _manager(_Runner(loaded=False), command="some-bridge")
+    live = {"owner_pid": os.getpid(), "owner_identity": f"test:{os.getpid()}"}
+    assert manager._owner_is_live(live) is True
+    assert manager._owner_is_live({**live, "owner_identity": "test:dead"}) is False
+
+    # 旧标记没有 owner_identity：只能看 kill(pid, 0)。
+    monkeypatch.setattr(bridge_mod, "_pid_alive", lambda pid: True)
+    assert manager._owner_is_live({"owner_pid": os.getpid()}) is True
+    monkeypatch.setattr(bridge_mod, "_pid_alive", lambda pid: False)
+    assert manager._owner_is_live({"owner_pid": os.getpid()}) is False
+
+
+def test_exit_only_clears_its_own_marker() -> None:
+    """另一个 studio 接管后写下的标记，不能被本进程的退出路径删掉。"""
+    manager = _manager(_Runner(loaded=False), command="some-bridge")
+    _seed_owner(manager, mode="command", pid=4242, identity="test:4242",
+                owner_pid=9999, owner_identity="test:9999")
+
+    manager._clear_owner()
+    assert manager.owner_file.exists(), "不是本进程写的标记不能清"
+
+    manager._clear_owner(force=True)
+    assert not manager.owner_file.exists()
+
+
+def test_adoption_rewrites_the_owner_to_this_daemon() -> None:
+    """接管后把 owner 改成当前进程，第二个 studio 不会同时接管同一条桥。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+
+    assert manager.start() is True
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == os.getpid()
+    assert record["owner_identity"] == f"test:{os.getpid()}"
+    assert record["invocation_id"] == "inv-1"
+    manager.stop()
+
+
+def test_adopts_a_unit_marker_written_before_the_invocation_id_was_set() -> None:
+    """`systemctl start` 早于 InvocationID 落定的标记，用 MainPID 认领并补上 ID。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242)
+
+    assert manager.start() is True
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == os.getpid()
+    assert record["invocation_id"] == "inv-1"
+    manager.stop()
+
+
+def test_does_not_adopt_a_unit_marker_when_mainpid_moved() -> None:
+    """没有 InvocationID 时，MainPID 对不上就不是我们拉起的那份单元。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=5252)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242)
+
+    assert manager._adopt_left_over() is False
+    assert not manager.owner_file.exists()
+
+
+def test_unit_owner_waits_for_the_invocation_id() -> None:
+    """写标记前重试，避免留下 invocation_id=None 的不可接管标记。"""
+    class _LateInvocation(_Runner):
+        def __init__(self) -> None:
+            super().__init__(loaded=True, active=True, invocation_id="", main_pid=4242)
+            self.show_count = 0
+
+        def __call__(self, argv, **kwargs):
+            if argv[2] == "show":
+                self.show_count += 1
+                if self.show_count >= 3:
+                    self.invocation_id = "inv-late"
+            return super().__call__(argv, **kwargs)
+
+    manager = _manager(_LateInvocation())
+    manager._record_unit_owner()
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["invocation_id"] == "inv-late"
+
+
+def test_adopted_unit_with_a_foreign_port_keeps_the_serial() -> None:
+    """接管到的桥端口被外人占着时，start() 返回不可用，启动路径保留串口。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner, process_listens=lambda pid, port: False)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+
+    assert manager.start() is False
+    assert manager.status is not None and manager.status.state == "port_occupied"
+
+
 def test_each_port_keeps_its_own_marker(tmp_path) -> None:
     """改 --bridge-port 不能覆盖旧端口的标记, 否则旧桥既没停也记不住."""
     runner = _Runner(loaded=True, active=False)
@@ -406,7 +500,7 @@ def test_foreign_process_on_the_port_does_not_start_the_unit() -> None:
     manager = _manager(runner, port_open=lambda port: True,
                        process_listens=lambda pid, port: False)
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert "start" not in runner.verbs()
     assert manager.started_by_us is False
     assert manager.status is not None and manager.status.state == "port_occupied"
@@ -420,7 +514,7 @@ def test_unit_active_but_a_foreign_process_owns_the_port() -> None:
     runner = _Runner(loaded=True, active=True, main_pid=4242)
     manager = _manager(runner, process_listens=lambda pid, port: False)
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert manager.started_by_us is False
     assert manager.status is not None and manager.status.state == "port_occupied"
     assert "start" not in runner.verbs()
@@ -442,7 +536,7 @@ def test_start_reports_port_occupied_when_the_unit_never_owns_the_port() -> None
         sleep=lambda seconds: None, process_listens=lambda pid, port: False,
         process_identity=lambda pid: f"test:{pid}")
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert manager.status is not None and manager.status.state == "port_occupied"
     assert "stop" in runner.verbs(), "没就绪的单元要收掉, 别让它继续崩溃重启"
     assert manager.started_by_us is False

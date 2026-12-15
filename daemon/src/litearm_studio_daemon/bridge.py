@@ -426,7 +426,7 @@ def _pid_listens_on(pid: int, port: int) -> Optional[bool]:
 
     Linux 走 /proc: 先从 /proc/net/tcp{,6} 找出监听该端口的 socket inode, 再看
     pid 的 fd 里有没有它。macOS 用 lsof, Windows 用 netstat -ano 的 PID 列。
-    这个判据只在 systemd 路径上用 —— "端口有人答"不等于"单元在答"。
+    启动和接管时核对监听者，避免误用同端口上的其他服务。
     """
     if pid <= 0:
         return False
@@ -559,17 +559,17 @@ class BridgeManager:
         return self._state_dir / OWNER_LOCK_TEMPLATE.format(port=int(self._port))
 
     @contextmanager
-    def _owner_lock(self) -> Iterator[None]:
+    def _owner_lock(self) -> Iterator[bool]:
         """按端口文件锁; 同一个 manager 内可重入 (写/清标记在接管锁里再取).
 
-        取不到锁 (状态目录不可写、Windows 上的重试超时) 时**继续执行而不加锁**:
-        归属标记本来就有写失败的分支, 这里没必要比它更硬。锁文件不删除 ——
+        只有成功持锁才允许接管、写入或删除标记。锁失败时仍可复用已验证的桥。
+        锁文件不删除 ——
         删掉之后第三个进程会在新 inode 上另取一把锁。
         """
         if self._owner_lock_depth:
             self._owner_lock_depth += 1
             try:
-                yield
+                yield True
             finally:
                 self._owner_lock_depth -= 1
             return
@@ -597,9 +597,12 @@ class BridgeManager:
                     locked = True
                 except OSError as exc:
                     log.warning("无法获取 VR 桥归属标记锁 (%s): %s", path, exc)
+            if not locked:
+                yield False
+                return
             self._owner_lock_depth = 1
             try:
-                yield
+                yield True
             finally:
                 self._owner_lock_depth = 0
                 if locked and fd is not None:
@@ -722,7 +725,9 @@ class BridgeManager:
             "owner_pid": os.getpid(),
             "owner_identity": self._process_identity(os.getpid()),
         }
-        with self._owner_lock():
+        with self._owner_lock() as locked:
+            if not locked:
+                return False
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 tmp.write_text(json.dumps({"version": _OWNER_VERSION, **record}),
@@ -745,7 +750,9 @@ class BridgeManager:
         那条桥失去跨会话归属（review #24 follow-up）。读-判-删整段在归属锁里做，
         否则第二个 studio 可能在"读完"与"删掉"之间接管（issue #30 review）。
         """
-        with self._owner_lock():
+        with self._owner_lock() as locked:
+            if not locked:
+                return
             record = self._read_owner()
             if not force and record is not None:
                 owner_pid = _int_or_0(record.get("owner_pid"))
@@ -794,7 +801,9 @@ class BridgeManager:
         "读标记 → 核对 → 改写 owner"整段在按端口锁文件里做，两个 studio 同时
         启动时只有一个能接管（issue #30 review）。
         """
-        with self._owner_lock():
+        with self._owner_lock() as locked:
+            if not locked:
+                return False
             record = self._read_owner()
             if record is None:
                 return False
@@ -959,7 +968,11 @@ class BridgeManager:
                 return "exited"
             if self._any_ready_port():
                 if self._command is not None:
-                    return "ready"
+                    # 从启动前检查到子进程监听之间，端口可能已被其他服务抢占。
+                    if self._proc is None or self._process_listens(
+                            self._proc.pid, self._port) is False:
+                        return "foreign_port"
+                    return "ready" if self._probe(self._port) else "foreign_port"
                 props = self._unit_properties("ActiveState", "MainPID")
                 state = props.get("ActiveState", "")
                 main_pid = _int_or_0(props.get("MainPID"))
@@ -1063,8 +1076,8 @@ class BridgeManager:
                                         command=self._command)
             return True
         if outcome == "foreign_port":
-            log.warning("端口 %d 不是 %s 的 MainPID 在听: 单元可能因 EADDRINUSE 崩溃重启, "
-                        "本次不把它说成就绪", self._port, self._unit)
+            log.warning("端口 %d 未通过 VR 桥归属或协议校验，"
+                        "本次不把它说成就绪", self._port)
             obs.warning(obs.BRIDGE_START_FAILED, body="VR 桥端口被其他进程占用",
                         fields={"mode": mode, "port": self._port,
                                 "reason": "port_occupied"})
@@ -1152,7 +1165,9 @@ class BridgeManager:
         退出路径在停桥/清标记之前先问它：单元可能在会话期间死掉、被另一个 studio
         换成新的一份并接管了标记；这时停下去就是停别人的桥（issue #30 review）。
         """
-        with self._owner_lock():
+        with self._owner_lock() as locked:
+            if not locked:
+                return self._proc is None
             record = self._read_owner()
         if record is None:
             return False

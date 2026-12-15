@@ -13,6 +13,7 @@
 #   make sdk        Install the pinned SDK submodules into the venv
 #   make description  Fetch the robot model the UI serves (build steps do this too)
 #   make description-locked  Same, but pinned to description.lock.json (what releases use)
+#   make description-check   Fail when description.lock.json is behind the newest upstream tag
 #   make deb        Build the installable Debian package (Docker, Ubuntu 22.04 base)
 
 SHELL := /bin/bash
@@ -65,13 +66,19 @@ sdk: ## Install the pinned SDK submodules (litearm-python + litegrip-python) int
 	$(PY) -m pip install ./sdk/litearm-python ./sdk/litegrip-python
 
 description: ## Fetch the robot model from litearm-description (newest tag; build steps do this too)
-	# 模型不在本仓 (public/description/ 已进 .gitignore), 每次 pnpm dev/build/test 会自动
-	# 跟随上游最新 tag。这条目标只是"现在就去取一次", 取完记得把 description.lock.json
-	# 的改动提交进去 —— 发布构建按它钉住版本。
+	# 原始模型不在本仓 (.cache/description/ 已进 .gitignore), 每次 pnpm dev/build/test 会自动
+	# 跟随上游最新 tag; 减面后的预览写入 public/description/。这条目标只是"现在就去取一次",
+	# 取完记得把 description.lock.json 的改动提交进去 —— 发布构建按它钉住版本。
 	node scripts/fetch-description.mjs
+	node scripts/build-description.mjs
 
 description-locked: ## Fetch the robot model exactly as description.lock.json pins it, hashes checked
 	node scripts/fetch-description.mjs --locked
+	node scripts/build-description.mjs
+
+description-check: ## Fail when description.lock.json is behind the newest upstream tag
+	# 只拉 tag 列表，不下载模型、不改文件。0 = 最新，1 = 锁落后，2 = 问不到上游。
+	node scripts/fetch-description.mjs --check
 
 pdf: ## Build documentation PDFs (Quickstart + User Manual)
 	$(MAKE) -C docs pdf

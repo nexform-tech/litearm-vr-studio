@@ -5,6 +5,25 @@ export type VrArmSource = 'sim' | 'real'
 /** 桥侧遥操状态机（DESIGN 6.4：IDLE → FOLLOWING → LATCHED / FALLBACK） */
 export type VrLinkState = 'idle' | 'following' | 'latched' | 'fallback'
 
+/**
+ * daemon 启动 VR 桥的结局（`vr_conn.bridge`，issue #14）。
+ *
+ * `state` 是稳定的机器可读名，页面按它选"下一步"文案与命令：
+ * `not_installed` / `start_failed` / `ready_timeout` / `not_managed` / `remote` /
+ * `console_owns_serial` / `reused` / `adopted` / `ready` / `port_occupied` /
+ * `fake` / `vr_disabled` / `unknown`。
+ * `adopted` = 上一次会话拉起、这次仍在跑的桥，本程序会在退出时停掉它；
+ * `port_occupied` = 端口被单元/标记之外的进程占着（issue #21）。
+ * `command` 只在命令式启动时有值；`endpoint` 只在远端桥时有值。
+ */
+export type VrBridgeStatus = {
+  state: string
+  mode: string
+  port: number | null
+  command: string | null
+  endpoint: string | null
+}
+
 /** 桥托管的进程详情；页面不再展示，保留在载荷类型里是因为桥仍在推（DESIGN 2.1 / M3） */
 export type VrProcessDetail = {
   status?: string
@@ -58,8 +77,13 @@ export type VrLinkSnapshot = {
   latencyMs: number
   /** 头显时钟与上位机不可比：上面的数是相对窗口内最小值的增量，不是绝对延迟 */
   latencyEstimated: boolean
-  /** 距上一帧的时间（ms） */
-  sinceFrameMs: number
+  /**
+   * 距上一帧的时间（ms）；null = 没有可报的帧龄（头显离线，或桥还没收到过帧）。
+   *
+   * 桥的 `headset.last_frame_age_ms` 是"距桥上次收帧"的原始年龄，头显断开后它会一直
+   * 增长（桥是常驻进程）。页面只在线且收到过帧时显示它；原始值留在桥快照里供排障。
+   */
+  sinceFrameMs: number | null
   /** 累计收到的帧数 */
   frames: number
   /** 已转发给 metavr 的帧数 */
@@ -72,6 +96,8 @@ export type VrLinkSnapshot = {
   // ── 桥自身 ──
   /** 桥的 WebSocket 是否可达 */
   bridgeOnline: boolean
+  /** daemon 启动桥的结局；null = 旧 daemon 或本次启动没有桥管理器 */
+  bridgeStatus: VrBridgeStatus | null
   bridgeVersion: string
   bridgeUptimeS: number
   /** 桥"收帧→转发"自身耗时（ms），正常 < 1ms；变大即说明桥卡了 */
@@ -80,6 +106,14 @@ export type VrLinkSnapshot = {
   forwardCostMaxMs: number
   /** 桥到 teleop（逆解那一跳）的连接是否在 */
   teleopConnected: boolean
+  /**
+   * 桥托管的遥操进程（`teleop` / `follow_server*`）是否有在跑的。
+   *
+   * ⚠ 不能拿 `linkEnabled` 代替它：桥**开机就报 `enabled: true`**，那只是 governor
+   *   的初始值，并不表示 `teleop.start` 执行过。判别"会话真的开了"要看 teleop 订上
+   *   帧话题（`teleopConnected`）或这些进程真的在跑（issue #27）。
+   */
+  upstreamRunning: boolean
   /** 订阅状态的客户端数（含本页） */
   statusClients: number
 
@@ -91,6 +125,10 @@ export type VrLinkSnapshot = {
   forwardEnabled: boolean
   /** 是否必须重新按 grip 才会恢复跟随（停止/急停/兜底之后） */
   rearmRequired: boolean
+  /** 头显重定位后、还没重新按 grip：提示要明确说"重定位"而不是"停止/急停" */
+  recenterRequired: boolean
+  /** 本次桥进程收到的重定位次数（诊断用） */
+  recenterCount: number
   fallbackActive: boolean
   fallbackReason: string | null
   /** 兜底是否启用（桥侧 FALLBACK_ENABLED；关掉后无帧超时只记事件、不自动 latch） */
@@ -217,6 +255,10 @@ export type VrBridgeSnapshot = {
     following?: boolean
     grip?: boolean
     tracked?: boolean
+    /** 头显最近一帧报的 `recenter` 计数器；`null`/缺失 = 旧客户端没有这个字段 */
+    recenter?: number | null
+    /** 头显重定位后、操作者重新按 grip 之前为 true */
+    recenter_pending?: boolean
     frames?: number
     bad_frames?: number
     frames_forwarded?: number
@@ -265,6 +307,10 @@ export type VrBridgeSnapshot = {
     enabled?: boolean
     forward_enabled?: boolean
     rearm_required?: boolean
+    /** 重定位后尚未重新按 grip（与 `rearm_required` 同时为真） */
+    recenter_required?: boolean
+    /** 本次桥进程收到的重定位次数 */
+    recenter_count?: number
     warn_ms?: number
     fallback_ms?: number
   }

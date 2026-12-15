@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README_ZH.md)
 
-**LiteArm VR Studio** is the operator console for LiteArm 7-DoF collaborative robotic arms. It is a browser UI served by a local Python daemon: the daemon is the **only** process that touches the hardware, and the UI talks to it over a WebSocket on `127.0.0.1`.
+**LiteArm VR Studio** is the operator console for LiteArm 7-DoF collaborative robotic arms. It is a browser UI served by a local Python daemon, which the UI reaches over a WebSocket on `127.0.0.1`.
 
 > **VR-only build.** This repository keeps only the **VR teleop console** (`/vr`). The
 > manual control page (joint sliders / Cartesian jogging / gripper), the log page,
@@ -25,8 +25,8 @@ litearm-vr-studio-daemon  (Python, loopback only, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motors
 ```
 
-- **The daemon owns the arm.** It auto-discovers the USB CDC device (or takes `--port`), pushes normalised state at 50 Hz from the SDK's cached frames, and runs every SDK call on a single-threaded executor. Emergency stop and disable run on a separate lane so they stay reachable while a motion is in progress.
 - **The VR link does not pass through the console.** Controller frames go headset → `litearm-vr-bridge` → teleop (IK) → follow service → arm. The daemon reads that chain from the bridge over zenoh (`--vr-endpoint`, default `tcp/127.0.0.1:7447`) and sends start / stop / e-stop and configuration back the same way. Closing the console therefore does not stop a running teleoperation link.
+- **In VR teleoperation the arm belongs to the bridge's follow service.** When the bridge is available, the daemon deliberately **does not open** the USB CDC port (unless you pass `--port`); it reads state from and sends actions to `litearm-vr-bridge` over zenoh, leaving the serial port to the bridge so the two never fight over it. It starts the installed bridge (systemd user unit) on launch and waits for its WebSocket port (default 8765; `--bridge-port` / `BRIDGE_PORT`) to become ready. A bridge that was already running is reused without waiting (the VR channel reconnects on its own) and is left alone on exit — only the one **it started** is stopped. A bridge the console started in an earlier session is recognised as its own through an ownership marker (PID and process start time, or the systemd invocation ID and MainPID) and is stopped on exit too, unless `--keep-bridge` is set. If another process already holds the bridge port, the console reports `port_occupied`, does not start the unit (it would only crash-loop on `EADDRINUSE`), and leaves that bridge alone. If the bridge is not installed or never becomes ready, the console falls back to normal USB auto-discovery so it still works. `--no-bridge` opts out entirely; `--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` leaves the bridge running so the headset can keep teleoperating.
 - **The daemon also owns the window.** It hosts the built assets and opens an **embedded window** (`pywebview`), so there is one process and no browser to install. **Closing the window ends the program** — the arm is de-energised and the serial port released. Reloading the page does not end it.
 - **Loopback only.** Binding anything else is refused in code — exposing an interface that can drive an arm on a LAN is treated as an incident, not a setting.
 
@@ -64,10 +64,11 @@ and per-joint impedance or hold modes are out of scope ([docs/REFACTOR_PLAN.md](
   [nvm](https://github.com/nvm-sh/nvm) or NodeSource's repository — and only run
   `corepack enable` once `node -v` prints `v20.` or later.
 - **Python** 3.10+ for the local daemon
-- **Network access on the first build.** The robot model (URDF + meshes, 60 MiB) is not in
-  this repository — `pnpm dev`, `pnpm build` and `pnpm test` fetch it from
+- **Network access on the first build.** The robot model (URDF + meshes, about 60 MiB
+  upstream) is not in this repository — `pnpm dev`, `pnpm build` and `pnpm test` fetch it from
   [litearm-description](https://github.com/nexform-tech/litearm-description) into
-  `public/description/` before they run, and reuse it afterwards. See
+  `.cache/description/` and derive the ~6 MiB decimated preview that ships under
+  `public/description/` before they run, then reuse both. See
   [The robot model](#the-robot-model) for the pinning and the offline options.
 - **The two SDKs** (`litearm-python`, `litegrip-python`) — not on PyPI: they ship as git
   submodules under `sdk/`, pinned by tag. `make sdk` fetches and installs them; there is
@@ -96,7 +97,7 @@ pip install -e "daemon[test]"     # installs fastapi/uvicorn and the `litearm-vr
 pnpm install && pnpm build         # build the UI the daemon will serve
 
 litearm-vr-studio-daemon --fake       # offline: full session on the SDK's fake transport, no hardware
-# litearm-vr-studio-daemon            # real arm: auto-discovers the USB CDC device
+# litearm-vr-studio-daemon            # real arm: starts the installed VR bridge; falls back to USB auto-discovery
 # litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 # litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.139:7447   # bridge on another machine
 ```
@@ -113,41 +114,57 @@ external input, and it is **not** pinned that way — see below.)
 
 The 3D viewport's model is a package in a repository we do not own,
 [`nexform-tech/litearm-description`](https://github.com/nexform-tech/litearm-description)
-(`SE/litearm_description`). It is **not committed here**: `scripts/fetch-description.mjs`
-fetches ten files from it into `public/description/` before every `pnpm dev`, `pnpm build`
-and `pnpm test`, and the `dist/` the daemon serves is built from that copy.
+(`SE/litearm_description`). It is **not committed here**, and it takes two steps to get from
+upstream to the shipped panel:
 
-Two modes, and which one you get depends on who is building:
+1. `scripts/fetch-description.mjs` fetches the ten files into `.cache/description/` — the raw
+   upstream bytes, which the lock pins and verifies.
+2. `scripts/build-description.mjs` decimates those meshes and writes the preview into
+   `public/description/` (about 6.5 MiB / 137k triangles, down from 63 MiB / 1.31M). The URDF
+   and every file name stay unchanged, so urdf-loader and the daemon need no special case.
+
+Both steps run before every `pnpm dev`, `pnpm build` and `pnpm test`; the `dist/` the daemon
+serves is built from the derived copy. Three modes, and which one you get depends on who is
+building:
 
 | | resolves | use it for |
 | :--- | :--- | :--- |
 | **track** (default) | the newest upstream tag; rewrites `description.lock.json` when it moved | local dev, `pnpm test` — you see a model change the next time you build |
 | **locked** (`LITEARM_DESCRIPTION_MODE=locked`) | exactly the ref `description.lock.json` pins, hash-checked | `make deb`, the release workflow, CI — same tree, same package |
+| **check** (`--check`, `make description-check`) | only compares the lock's ref with the newest upstream tag; downloads nothing | the daily freshness job and the release gate — a stale lock blocks a release |
 
 `description.lock.json` pins each file's sha256, not just the tag, so a tag that moves upstream
 cannot silently change what a release contains. When tracking moves it, **commit that file** —
-it is the only thing that decides what a release ships.
+it is the only thing that decides what a release ships. A scheduled workflow runs the check
+daily and opens an issue when the lock falls behind; the release workflow runs the same check
+before it tags a version, so a stale lock cannot ship. That closes the gap that let this
+repository release with v2.0.0 while upstream was on v2.2.0.
 
-Every run re-hashes the ten files against the lock, about 1.5 s. Track mode also asks upstream
-for its tag list — one small request — and downloads nothing when the answer has not moved;
-locked mode makes no request at all once the files are there. A machine that never had the
-model downloads about 60 MiB once — ten files in parallel, ~30 s on a domestic connection. If
-GitHub is not reachable, point
+Every run re-hashes the ten cached files against the lock, about 1.5 s. The preview step is
+cached too: it costs about 2.5 s the first time and under 0.1 s after that. Track mode also
+asks upstream for its tag list — one small request — and downloads nothing when the answer has
+not moved; locked mode makes no request at all once the files are there. A machine that never
+had the model downloads about 60 MiB once — ten files in parallel, ~30 s on a domestic
+connection. If GitHub is not reachable, point
 `LITEARM_DESCRIPTION_BASE_URL` (the files) and `LITEARM_DESCRIPTION_GIT_URL` (the tag list) at
-a mirror, or run the fetch once somewhere that can reach it and copy `public/description/`
+a mirror, or run the fetch once somewhere that can reach it and copy `.cache/description/`
 over.
 
 ```bash
-make description                # fetch the newest tag now, and update the lock
-make description-locked         # fetch exactly what the lock pins, and verify the hashes
+make description                # fetch the newest tag now, update the lock, derive the preview
+make description-locked         # fetch exactly what the lock pins, verify hashes, derive the preview
+make description-check          # fail if the lock is behind the newest upstream tag (no download)
 ```
 
-⚠ `public/description/` is a build artifact in both cases and stays out of git
-(`.gitignore`), so do not "fix" the model there by hand: the next fetch overwrites it, and
-`src/description.model.test.ts` fails when what is on disk disagrees with the lock, or with
-the link and joint names the viewport drives.
+⚠ `public/description/` is a derived build artifact in track and locked builds and stays out of git
+(`.gitignore`), so do not "fix" the model there by hand: the next build overwrites it, and
+`src/description.model.test.ts` fails when what is on disk disagrees with the lock, with the
+link and joint names the viewport drives, or with the preview's triangle budget. The pinned
+upstream bytes live in `.cache/description/`, which is also gitignored.
 
 The console prints the URL it bound to (default `http://127.0.0.1:49321/`, auto-incrementing if busy) and opens a window.
+
+**Bridge takeover.** On a real-arm launch the daemon first starts the installed `litearm-vr-bridge` (systemd user unit) and waits for its WebSocket port to become ready (a bridge that was already running is reused without waiting), and then keeps its own daemon **off** the arm serial port — the bridge's follow service owns it. If the bridge is not installed or never becomes ready, the console keeps the serial and falls back to normal USB auto-discovery. On exit it stops the bridge **it started**, including one left running by an earlier console session (recognised by an ownership marker that records the PID and process start time, or the systemd invocation ID and MainPID); a bridge that was already running before the console ever started it is not taken over or stopped. In systemd mode readiness requires the unit's `MainPID` to own the WebSocket port; when another process holds the port the console reports `port_occupied` and does not start the unit. `--fake`, `--no-vr` and `--no-bridge` manage no bridge; `--keep-bridge` (or `LITEARM_KEEP_BRIDGE=1`) leaves it running; if the bridge is not a systemd unit here, pass `--bridge-cmd` (or `LITEARM_VR_BRIDGE_CMD`); a bridge whose WebSocket port is not 8765 needs `--bridge-port` (or `BRIDGE_PORT`). Machine/mounting settings are not written here — change them from the VR page's **Config** button (the bridge publishes the schema).
 
 **Connecting to the arm is triggered by the UI** — the daemon never starts a connection on its own:
 it waits for the UI to send a `{"t":"connect"}` frame over the WebSocket. Start it before
@@ -211,7 +228,7 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 sha256sum -c "litearm-vr-studio-${version}-linux-amd64.sha256"
 chmod +x "litearm-vr-studio-${version}-linux-amd64"
 ./"litearm-vr-studio-${version}-linux-amd64" --fake     # offline, no hardware
-./"litearm-vr-studio-${version}-linux-amd64"            # real arm, USB auto-discovery
+./"litearm-vr-studio-${version}-linux-amd64"            # real arm: starts the installed VR bridge (USB fallback)
 ```
 
 [docs/INSTALL.md](docs/INSTALL.md) covers the requirements, the serial-port permission and
@@ -261,6 +278,7 @@ so an untracked icon silently falls back to PyInstaller's default executable ico
 | `make deb` | Installable Debian package into `packaging/dist/` (Docker, ~90 s) |
 | `make description` | Fetch the robot model at the newest upstream tag, updating `description.lock.json` |
 | `make description-locked` | Fetch the model exactly as the lock pins it, hashes checked |
+| `make description-check` | Fail if the lock is behind the newest upstream tag (no download) |
 | `python -m pytest daemon/tests -q` | Daemon unit tests (no hardware needed) |
 
 **On a machine with ROS 2 installed, `pytest` dies during collection and none of this repository
@@ -275,11 +293,3 @@ env -u PYTHONPATH python -m pytest daemon/tests -q
 ```
 
 `-p no:launch_testing` is **not** enough: the `launch_ros` entry point gets loaded anyway.
-
----
-
-## License
-
-Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
-
-Copyright © 2026 NexForm / YuDao. All rights reserved.

@@ -6,9 +6,11 @@
  *   `SINGLE_ARM_MODEL`  the arm's own model — **not in this repository**.
  *                       `scripts/fetch-description.mjs` pulls it from upstream
  *                       (`nexform-tech/litearm-description`, the version pinned in
- *                       `description.lock.json`) into `public/description/` before every dev,
- *                       build and test run. The directory layout and the file names are
- *                       byte-identical to upstream's package.
+ *                       `description.lock.json`) into `.cache/description/`, then
+ *                       `scripts/build-description.mjs` decimates it into
+ *                       `public/description/` before every dev, build and test run. The
+ *                       directory layout and the file names are identical to upstream's
+ *                       package — only the mesh bytes are derived.
  *
  *   `DUAL_ARM_MODEL`    the two-arm rig the VR page draws — **in this repository**, under
  *                       `public/description-dual/` (low-poly meshes; see that directory's

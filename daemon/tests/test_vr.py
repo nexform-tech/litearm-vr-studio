@@ -270,6 +270,18 @@ def test_handshake_carries_vr_conn() -> None:
     assert frames[2]["status"] == "waiting"
 
 
+def test_vr_conn_carries_the_bridge_status() -> None:
+    """页面把"桥不在线"说成下一步，靠的就是这一段（issue #14）。"""
+    status = {"state": "ready_timeout", "mode": "systemd", "port": 8765,
+              "command": None, "endpoint": None}
+    app = create_app(Session(port_finder=lambda: None), vr=StubVr(),
+                     bridge_status=status)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            frames = drain_handshake(ws, expect=3)
+    assert frames[2]["bridge"] == status
+
+
 def test_vr_conn_is_replayed_for_a_late_listener() -> None:
     """`vr_conn` 只在"接入"与"状态变化"时报一条是**不够的**，所以它要定期重播。
 

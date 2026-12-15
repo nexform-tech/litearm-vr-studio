@@ -73,6 +73,23 @@ function asString(value: unknown, fallback = ''): string {
 }
 
 /**
+ * 距上一帧的年龄（ms）；null = 现在没有一个**有意义**的帧龄可报。
+ *
+ * 桥是常驻进程：头显断开后它照样推 `vr_status`，`last_frame_age_ms` 会一直涨，涨到
+ * 几千万毫秒。那个数本身没错，但它描述的是"桥上一次收到帧是多久以前"，不是"链路现在
+ * 的帧龄"——界面关掉也不会让桥停下，再打开时直接端出一个失控的计数器。所以只在头显
+ * **在线**且桥确实收到过帧（`last_frame_ts` 非空）时给出数字；离线与"从未收到帧"
+ * 一律是 null，页面显示"—"。原始值仍在桥的快照里 (`last_frame_age_ms`)，排障时去那里看。
+ */
+function sinceFrameMsOf(headset: VrBridgeSnapshot['headset']): number | null {
+  if (!headset?.online || headset.last_frame_ts == null) return null
+  const raw = headset.last_frame_age_ms
+  if (raw == null) return null // ⚠ Number(null) === 0，不先挡掉就会变成假的 0 ms
+  const age = Number(raw)
+  return Number.isFinite(age) ? Math.round(age) : null
+}
+
+/**
  * 真机状态（上游汇总服务按臂发的 `ArmStatus`）→ 页面那几个"臂"字段。
  *
  * ⚠ **臂的字段只有一个来源，就是这里**。桥的快照里那段 `arm` 只剩身份与去处
@@ -141,22 +158,28 @@ export function emptyBridgeFields(): VrBridgeFields {
     fps: 0,
     latencyMs: 0,
     latencyEstimated: false,
-    sinceFrameMs: 0,
+    sinceFrameMs: null,
     frames: 0,
     framesForwarded: 0,
     framesDropped: 0,
     framesBlocked: 0,
     bridgeOnline: false,
+    bridgeStatus: null,
     bridgeVersion: '',
     bridgeUptimeS: 0,
     forwardCostMs: 0,
     forwardCostMaxMs: 0,
     teleopConnected: false,
+    upstreamRunning: false,
     statusClients: 0,
     linkState: 'idle',
-    linkEnabled: true,
+    // 没有快照就没有会话；不要写成 true —— 那会把"不知道"变成"遥操已开始"，
+    // 开始按钮永久禁用。
+    linkEnabled: false,
     forwardEnabled: true,
     rearmRequired: false,
+    recenterRequired: false,
+    recenterCount: 0,
     fallbackActive: false,
     fallbackReason: null,
     fallbackGuardEnabled: true,
@@ -183,6 +206,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
   const bridge = snapshot.bridge ?? {}
   const link = snapshot.link ?? {}
   const fallback = snapshot.fallback ?? {}
+  const processes = snapshot.processes ?? {}
 
   return {
     headsetOnline: Boolean(headset.online),
@@ -193,12 +217,14 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     fps: finite(headset.fps),
     latencyMs: finite(headset.latency_ms),
     latencyEstimated: Boolean(headset.latency_estimated),
-    sinceFrameMs: Math.round(finite(headset.last_frame_age_ms)),
+    sinceFrameMs: sinceFrameMsOf(headset),
     frames: Math.round(finite(headset.frames)),
     framesForwarded: Math.round(finite(headset.frames_forwarded)),
     framesDropped: Math.round(finite(headset.frames_dropped)),
     framesBlocked: Math.round(finite(headset.frames_blocked)),
     bridgeOnline: Boolean(bridge.online),
+    // 桥自己的快照里没有"daemon 怎么把它拉起来的"；由 `emit` 从 `vr_conn.bridge` 补上
+    bridgeStatus: null,
     bridgeVersion: asString(bridge.version),
     bridgeUptimeS: finite(bridge.uptime_s),
     forwardCostMs: finite(bridge.forward_cost_ms),
@@ -206,11 +232,24 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     // 桥那边叫 `teleop_connected`（2026-10-15 从 `metavr_connected` 正名过来）。名字写错
     // 的后果不是报错而是"永远显示未连接"——读 `undefined` 一样是 false（见 `vrTypes.ts`）。
     teleopConnected: Boolean(bridge.teleop_connected),
+    // 桥托管的遥操进程在不在跑。双臂时 follow 的名字带臂段（`follow_server_armA`），
+    // 所以按前缀认，不写死 `follow_server`。
+    upstreamRunning: Object.entries(processes).some(([name, state]) =>
+      state === 'running' && (name === 'teleop' || name.startsWith('follow_server')),
+    ),
     statusClients: Math.round(finite(bridge.clients?.status)),
     linkState: linkStateOf(link.state, headset.following ? 'following' : 'idle'),
-    linkEnabled: link.enabled ?? true,
+    // 会话开关：桥报 `link.enabled`（teleop.start 之后为真，stop/急停才转假）。
+    // 老桥没有这个字段时按"未开始"处理 —— Start 保持可点（重发是幂等的），
+    // 而不是拿 true 把 Start 永久锁死。
+    linkEnabled: link.enabled ?? false,
     forwardEnabled: link.forward_enabled ?? true,
     rearmRequired: Boolean(link.rearm_required),
+    // 老桥没有这两个字段；新桥同时发 link.recenter_required 与 headset.recenter_pending。
+    recenterRequired: Boolean(
+      link.recenter_required ?? headset.recenter_pending,
+    ),
+    recenterCount: Math.round(finite(link.recenter_count)),
     fallbackActive: Boolean(fallback.active),
     fallbackReason: typeof fallback.reason === 'string' ? fallback.reason : null,
     fallbackGuardEnabled: fallback.guard_enabled ?? true,
@@ -270,6 +309,16 @@ class VrLink {
     return this.cached
   }
 
+  /**
+   * 最近一次开关动作（开始 / 停止 / 急停）被桥拒绝的原话；成功后再清空。
+   *
+   * `vrDaemonClient` 已经把它记下来了，但之前没有任何页面读它 —— 于是"桥拒绝了
+   * 这次动作"只留在控制台里，操作员看到的只是"点了没反应"（issue #27）。
+   */
+  get actionError(): string | null {
+    return vrBridge.lastActionError
+  }
+
   /** 逐臂视图，按臂身份排序（与 `vrBridge.arms` 同序） */
   get arms(): VrArmView[] {
     return this.cachedArms
@@ -325,7 +374,9 @@ class VrLink {
   }
 
   startFollow = () => {
-    vrBridge.sendAction('teleop.start')
+    // viewer=none：Studio 自己有 3D 预览，不让桥再拉起一个 pybullet 窗口。
+    // 只影响本次拉起；桥那边的部署配置（machine.viewer）不变，别的调用方照旧。
+    vrBridge.sendAction('teleop.start', { viewer: 'none' })
   }
 
   stopFollow = () => {
@@ -398,10 +449,13 @@ class VrLink {
   private emit() {
     // 每次变更都换一个新对象：useSyncExternalStore 靠引用比较决定是否重渲染
     const ordered = [...this.entries.keys()].sort()
+    // daemon 的启动结局是整机的，不是逐臂的；每条臂的视图都带上同一份
+    const bridgeStatus = vrBridge.bridgeStatus
     this.cachedArms = ordered.map((arm) => {
       const entry = this.entries.get(arm) as ArmEntry
       return {
         ...entry.fields,
+        bridgeStatus,
         q: entry.q ? [...entry.q] : null,
         arm,
         side: entry.side,
@@ -410,8 +464,8 @@ class VrLink {
     })
     const first = ordered.length > 0 ? (this.entries.get(ordered[0]) as ArmEntry) : null
     this.cached = first
-      ? { ...first.fields, q: first.q ? [...first.q] : null }
-      : { ...emptyBridgeFields(), q: null }
+      ? { ...first.fields, bridgeStatus, q: first.q ? [...first.q] : null }
+      : { ...emptyBridgeFields(), bridgeStatus, q: null }
     for (const cb of this.stateListeners) cb()
   }
 }

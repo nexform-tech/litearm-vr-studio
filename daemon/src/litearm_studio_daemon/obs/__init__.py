@@ -56,6 +56,11 @@ from .handlers import (
 from .schema import (  # re-exported: emitters use `obs.CONNECT_STARTED`
     ACTIVATE_FAILED,
     ACTIVATE_SUCCEEDED,
+    BRIDGE_KEPT,
+    BRIDGE_START_FAILED,
+    BRIDGE_STARTED,
+    BRIDGE_STOP_FAILED,
+    BRIDGE_STOPPED,
     COMMAND_FAILED,
     COMMAND_SUCCEEDED,
     COMMAND_TIMEOUT,

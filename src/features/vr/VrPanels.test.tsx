@@ -40,6 +40,7 @@ function viewOf(
   consoleSignals: VrConsoleSignals = CONSOLE_OFFLINE,
   arms: VrArmView[] = [],
   status: ArmStatusFrame | null = ARM_HOLDING,
+  actionError: string | null = null,
 ): VrLinkView {
   const fields = mapBridgeSnapshot(snapshot)
   const armFields = armFieldsOf(status)
@@ -55,6 +56,7 @@ function viewOf(
       bridgeArmState: armFields.armState,
       console: consoleSignals,
     }),
+    actionError,
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
@@ -131,6 +133,52 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(screen.getByText(/需重新按一次右手 grip/)).toBeTruthy()
   })
 
+  it('重定位后：链路卡说"头显已重定位"，不是停止/急停', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        grip: false,
+        recenter: 1,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        state: 'latched',
+        rearm_required: true,
+        recenter_required: true,
+        recenter_count: 1,
+      },
+    }
+    render(<VrLinkPanel vm={viewOf(snapshot)} />)
+
+    expect(screen.getByTestId('vr-recenter-hint')).toBeTruthy()
+    expect(screen.getByText(/头显已重定位/)).toBeTruthy()
+    expect(screen.queryByText(/已停止或急停过/)).toBeNull()
+  })
+
+  it('重定位后：控制卡的提示也说"重定位"', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        state: 'latched',
+        rearm_required: true,
+        recenter_required: true,
+      },
+    }
+    render(<VrControlPanel vm={viewOf(snapshot)} />)
+
+    expect(screen.getByText(/头显已重定位：松开再按 grip/)).toBeTruthy()
+    expect(screen.queryByText(/已停止或急停过/)).toBeNull()
+  })
+
   it('兜底关闭时按桥的开关说话：写清阈值，不承诺页面上有告警', () => {
     // 桥侧 FALLBACK_ENABLED=0：无帧超时只记事件、不下发 latch，页面没有告警面板可显示
     const snapshot: VrBridgeSnapshot = {
@@ -161,6 +209,100 @@ describe('VR 面板 · 真实固件渲染', () => {
 
     expect(screen.getByText(/已停止或急停过/)).toBeTruthy()
     expect(screen.queryByText(/只改页面状态/)).toBeNull()
+    // 会话已停：开始可点，停止不可点
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('控制面板：会话开着但没按 grip 时，开始禁用、停止可用（issue #18）', () => {
+    // teleop.start 已接受、头显在线、grip 没按：following=false，但会话仍然是开的
+    const active = {
+      ...SNAP_STOPPED,
+      link: {
+        ...SNAP_STOPPED.link!,
+        enabled: true,
+        forward_enabled: true,
+        state: 'latched',
+        rearm_required: false,
+      },
+    }
+    const vm = viewOf(active)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.linkEnabled).toBe(true)
+    expect(vm.following).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('控制面板：桥开机 enabled=true 但 teleop 没起时，开始仍可点（issue #27）', () => {
+    // 桥的 governor 开机就报 enabled=true（转发没被停止），但进程全停、teleop 也没订帧。
+    // 旧逻辑把这种情况当"会话开着"，开始按钮永久禁用，一条 teleop.start 都发不出去。
+    const booted = {
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      headset: { ...SNAP_FOLLOWING.headset!, following: false, grip: false },
+      link: {
+        ...SNAP_FOLLOWING.link!,
+        enabled: true,
+        forward_enabled: true,
+        state: 'idle' as const,
+        rearm_required: false,
+      },
+      owner: 'none',
+    }
+    const vm = viewOf(booted)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.linkEnabled).toBe(true)
+    expect(vm.teleopConnected).toBe(false)
+    expect(vm.upstreamRunning).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText(/遥操尚未开始/)).toBeTruthy()
+  })
+
+  it('控制面板：teleop 没起时按了 grip 也不能把开始锁死（issue #27）', () => {
+    // 桥会按 grip 推断 following，但 teleop 没订上帧——这仍是"遥操没开始"，
+    // 开始要能点（去拉起 teleop），停止也要能点（把桥侧跟随状态停掉）。
+    const gripWithoutTeleop = {
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      headset: { ...SNAP_FOLLOWING.headset!, following: true, grip: true },
+      link: { ...SNAP_FOLLOWING.link!, enabled: true, forward_enabled: true, state: 'following' as const },
+      owner: 'vr',
+    }
+    const vm = viewOf(gripWithoutTeleop)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.following).toBe(true)
+    expect(vm.upstreamRunning).toBe(false)
+    expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('控制面板：桥拒绝动作时把原话显示出来（issue #27）', () => {
+    const vm = viewOf(
+      SNAP_STOPPED,
+      CONSOLE_OFFLINE,
+      [],
+      ARM_HOLDING,
+      '进程启动失败 —— follow_server：日志文件打不开: Permission denied',
+    )
+    render(<VrControlPanel vm={vm} />)
+
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.getByText('桥拒绝了这次动作')).toBeTruthy()
+    expect(screen.getByText(/日志文件打不开/)).toBeTruthy()
+  })
+
+  it('控制面板：头显掉线进入兜底后仍能从页面停止遥操', () => {
+    const vm = viewOf(SNAP_FALLBACK)
+    render(<VrControlPanel vm={vm} />)
+
+    expect(vm.fallbackActive).toBe(true)
+    expect(vm.linkEnabled).toBe(true)
+    expect((screen.getByRole('button', { name: /停止遥操/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('控制面板：上位机侧在控时给出互斥提示并拦住"开始遥操"', () => {
@@ -232,6 +374,80 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(screen.getAllByText('未连接')).toHaveLength(5)
     // 转发耗时/丢弃/拦截都得是空，不然会被当成链路在跑
     expect(screen.queryByText(/^v0\./)).toBeNull()
+    // 还没收到 `vr_conn.bridge`：不抢先说"桥起不来"（首帧未到 / 旧 daemon）
+    expect(screen.queryByTestId('vr-bridge-hint')).toBeNull()
+  })
+
+  it('桥起不来：按 daemon 报的结局给出可抄的命令与日志位置', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'not_installed', mode: 'none', port: 8765,
+            command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('VR 桥不在线')
+    expect(hint.textContent).toContain('systemctl --user start litearm-vr-bridge')
+    expect(hint.textContent).toContain('journalctl --user -u litearm-vr-bridge')
+    expect(hint.textContent).toContain('~/.local/state/litearm-vr-bridge/logs/')
+  })
+
+  it('端口被别的进程占着：说清是谁占的，不给"启动单元"那种只会继续崩溃的命令', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'port_occupied', mode: 'systemd', port: 8765,
+            command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('端口 8765')
+    expect(hint.textContent).toContain("ss -ltnp 'sport = :8765'")
+    expect(hint.textContent).not.toContain('systemctl --user start')
+  })
+
+  it('远端桥：给端点，不给会误导的本机命令', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'remote', mode: 'remote', port: null,
+            command: null, endpoint: 'tcp/192.168.31.20:7447',
+          },
+        }}
+      />,
+    )
+
+    const hint = screen.getByTestId('vr-bridge-hint')
+    expect(hint.textContent).toContain('tcp/192.168.31.20:7447')
+    expect(hint.textContent).not.toContain('systemctl')
+  })
+
+  it('fake：桥不在线是假件的结果，不给修复提示', () => {
+    render(
+      <VrLinkPanel
+        vm={{
+          ...offlineView(),
+          bridgeStatus: {
+            state: 'fake', mode: 'none', port: null, command: null, endpoint: null,
+          },
+        }}
+      />,
+    )
+
+    expect(screen.queryByTestId('vr-bridge-hint')).toBeNull()
   })
 
   it('桥在、头显不推帧时：徽标报状态机的"待机"，头显那一格自己说未连接', () => {
@@ -242,6 +458,22 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(screen.getByText('未连接')).toBeTruthy()
     // 数据源那一行照常：桥是连着的
     expect(screen.getByText('数据源 · litearm-vr-bridge')).toBeTruthy()
+    // 桥从未收到过帧：距上一帧写"—"，而不是假的 0 ms
+    const since = screen.getByText('距上一帧').parentElement
+    expect(since?.textContent).toBe('距上一帧—')
+  })
+
+  it('头显离线：距上一帧写"—"，不把桥那边不断增长的年龄端出来', () => {
+    // 桥是常驻进程，头显断开后 last_frame_age_ms 会一直涨（现场见过 18.5 h）
+    const offline = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, online: false, last_frame_age_ms: 66_744_142 },
+    }
+    render(<VrLinkPanel vm={viewOf(offline)} />)
+
+    const since = screen.getByText('距上一帧').parentElement
+    expect(since?.textContent).toBe('距上一帧—')
+    expect(since?.textContent).not.toContain('66')
   })
 
   it('控制面板：三个按钮全禁用', () => {

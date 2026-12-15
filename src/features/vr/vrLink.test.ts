@@ -35,6 +35,7 @@ const fake = vi.hoisted(() => {
     snapshots: new Map<string, VrBridgeSnapshot>(),
     armStates: new Map<string, Record<string, unknown>>(),
     listeners: new Set<() => void>(),
+    actions: [] as { action: string; payload?: Record<string, unknown> }[],
   }
   return {
     state,
@@ -56,7 +57,10 @@ const fake = vi.hoisted(() => {
       },
       start: () => {},
       stop: () => {},
-      sendAction: () => true,
+      sendAction: (action: string, payload?: Record<string, unknown>) => {
+        state.actions.push({ action, payload })
+        return true
+      },
     },
     feed: (next: {
       online: boolean
@@ -102,6 +106,9 @@ describe('mapBridgeSnapshot · 头显与转发指标', () => {
     expect(fields.framesForwarded).toBeGreaterThan(0)
     expect(fields.framesDropped).toBe(0)
     expect(fields.framesBlocked).toBe(0)
+
+    // 头显在线且桥收到过帧：帧龄才有一个可显示的数字
+    expect(fields.sinceFrameMs).toBe(Math.round(SNAP_FOLLOWING.headset!.last_frame_age_ms!))
   })
 
   it('头显未接入时给出可用的空态', () => {
@@ -112,7 +119,46 @@ describe('mapBridgeSnapshot · 头显与转发指标', () => {
     expect(fields.linkState).toBe('idle')
     expect(fields.bridgeOnline).toBe(true)
     expect(fields.teleopConnected).toBe(true)
-    expect(fields.sinceFrameMs).toBe(0)
+    // 桥从未收到过帧：last_frame_age_ms 是 null，不能被兜底成 0 ms
+    expect(fields.sinceFrameMs).toBeNull()
+  })
+})
+
+describe('mapBridgeSnapshot · 距上一帧', () => {
+  it('头显离线后桥报的年龄会一直涨：页面不把它当成帧龄', () => {
+    // 现场观测到 66,744,142 ms（约 18.5 h）：桥是常驻进程，关闭界面并不会让它停下。
+    // 这个原始值本身是对的（诊断用），但页面该显示"—"，否则看起来像失控的计数器。
+    const offline: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        online: false,
+        last_frame_age_ms: 66_744_142,
+      },
+    }
+    expect(mapBridgeSnapshot(offline).sinceFrameMs).toBeNull()
+    // 原始年龄仍留在快照里，排障时还能读到
+    expect(offline.headset?.last_frame_age_ms).toBe(66_744_142)
+  })
+
+  it('头显在线但 last_frame_ts 缺失：同样没有可报的帧龄', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, last_frame_ts: null },
+    }
+    expect(mapBridgeSnapshot(snapshot).sinceFrameMs).toBeNull()
+  })
+
+  it('头显在线但年龄是 null：不是 0', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, last_frame_age_ms: null },
+    }
+    expect(mapBridgeSnapshot(snapshot).sinceFrameMs).toBeNull()
+  })
+
+  it('空态基线里帧龄也是 null，不是一个看起来像真值的 0', () => {
+    expect(emptyBridgeFields().sinceFrameMs).toBeNull()
   })
 })
 
@@ -130,7 +176,27 @@ describe('mapBridgeSnapshot · 安全状态', () => {
     expect(fields.grip).toBe(true) // 手还握着，但已经不算跟随
     expect(fields.warnMs).toBe(200)
     expect(fields.fallbackMs).toBe(500)
-    expect(fields.sinceFrameMs).toBeGreaterThan(fields.fallbackMs)
+    // 兜底时头显必然判离线：帧龄没有可报的值（原始年龄仍在快照里，但页面写"—"）
+    expect(fields.sinceFrameMs).toBeNull()
+  })
+
+  it('upstreamRunning 看进程，不看桥开机的 link.enabled（issue #27）', () => {
+    // 桥开机：enabled=true（governor 默认），但 teleop / follow_server 都没起
+    const booted = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      processes: { follow_server: 'stopped', teleop: 'stopped' },
+    })
+    expect(booted.linkEnabled).toBe(true)
+    expect(booted.teleopConnected).toBe(false)
+    expect(booted.upstreamRunning).toBe(false)
+
+    // teleop 真的在跑（双臂时 follow 名字带臂段）
+    const running = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      processes: { teleop: 'running', follow_server_armA: 'running' },
+    })
+    expect(running.upstreamRunning).toBe(true)
   })
 
   it('停止遥操后：转发关闭、需重新按 grip', () => {
@@ -144,6 +210,37 @@ describe('mapBridgeSnapshot · 安全状态', () => {
     // 头显还在推帧，但都被桥拦下了
     expect(fields.headsetOnline).toBe(true)
     expect(fields.framesBlocked).toBeGreaterThan(0)
+  })
+
+  it('头显重定位后：recenter 待办与通用 rearm 都置位，计数可见', () => {
+    const fields = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        following: false,
+        grip: false,
+        recenter: 2,
+        recenter_pending: true,
+      },
+      link: {
+        ...SNAP_FOLLOWING.link,
+        rearm_required: true,
+        recenter_required: true,
+        recenter_count: 2,
+      },
+    })
+
+    expect(fields.recenterRequired).toBe(true)
+    expect(fields.rearmRequired).toBe(true)
+    expect(fields.recenterCount).toBe(2)
+    expect(fields.following).toBe(false)
+  })
+
+  it('老桥没有 recenter 字段：不误报重定位', () => {
+    const fields = mapBridgeSnapshot(SNAP_FOLLOWING)
+
+    expect(fields.recenterRequired).toBe(false)
+    expect(fields.recenterCount).toBe(0)
   })
 })
 
@@ -180,6 +277,8 @@ describe('字段缺失 / 桥换版本时的健壮性', () => {
     expect(empty.framesForwarded).toBe(0)
     expect(empty.bridgeVersion).toBe('')
     expect(empty.linkState).toBe('idle')
+    expect(empty.recenterRequired).toBe(false)
+    expect(empty.recenterCount).toBe(0)
   })
 })
 
@@ -426,5 +525,15 @@ describe('vrLink · 逐臂视图', () => {
 
     offA()
     offB()
+  })
+})
+
+describe('vrLink · 遥操开关', () => {
+  it('开始遥操带上 viewer=none：Studio 自己就是那个视图，桥别再弹窗口', () => {
+    fake.state.actions.length = 0
+    vrLink.startFollow()
+    expect(fake.state.actions).toEqual([
+      { action: 'teleop.start', payload: { viewer: 'none' } },
+    ])
   })
 })

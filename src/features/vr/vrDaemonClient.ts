@@ -1,6 +1,6 @@
 import { armClient } from '../../lib/arm/client'
 import type { DaemonSocket } from '../../lib/arm/socket'
-import type { VrBridgeSnapshot, VrConfigSchema } from './vrTypes'
+import type { VrBridgeSnapshot, VrBridgeStatus, VrConfigSchema } from './vrTypes'
 
 /**
  * VR 通道客户端 —— 走 daemon，不再自己连桥。
@@ -56,6 +56,8 @@ function asObject(value: unknown): Json | null {
 export class VrDaemonClient {
   private socket: DaemonSocket
   private connValue: VrConnInfo | null = null
+  /** 本进程启动桥的结局（`vr_conn.bridge`）；断线后清空（见 onLifecycle）。 */
+  private bridgeValue: VrBridgeStatus | null = null
   private snapshots = new Map<string, VrBridgeSnapshot>()
   private armStates = new Map<string, Json>()
   private gripStates = new Map<string, Json>()
@@ -79,6 +81,16 @@ export class VrDaemonClient {
         arms: Array.isArray(msg.arms) ? (msg.arms as string[]) : [],
         error: typeof msg.error === 'string' ? msg.error : null,
       }
+      const bridge = asObject(msg.bridge)
+      this.bridgeValue = bridge
+        ? {
+            state: typeof bridge.state === 'string' ? bridge.state : 'unknown',
+            mode: typeof bridge.mode === 'string' ? bridge.mode : '',
+            port: typeof bridge.port === 'number' ? bridge.port : null,
+            command: typeof bridge.command === 'string' ? bridge.command : null,
+            endpoint: typeof bridge.endpoint === 'string' ? bridge.endpoint : null,
+          }
+        : null
       // 连接态是"整页都在看"的东西：不节流
       this.notify()
     })
@@ -89,6 +101,7 @@ export class VrDaemonClient {
     // 已经断掉之后继续显示读数（重连握手时 daemon 会重发 `vr_conn` 与已收到的快照）。
     socket.onLifecycle(() => {
       this.connValue = null
+      this.bridgeValue = null
       this.snapshots.clear()
       this.armStates.clear()
       this.gripStates.clear()
@@ -109,6 +122,11 @@ export class VrDaemonClient {
 
   get conn(): VrConnInfo | null {
     return this.connValue
+  }
+
+  /** 本进程启动桥的结局；null = 还没收到 `vr_conn`（或旧 daemon 没发这一段）。 */
+  get bridgeStatus(): VrBridgeStatus | null {
+    return this.bridgeValue
   }
 
   /** 认到快照的臂（排序后稳定，页面按它渲染几条）。 */
@@ -162,9 +180,9 @@ export class VrDaemonClient {
    * 返回"通道通不通"——回执是异步的（`lastReceipt` / `lastActionError`），桥不在时
    * 调用方照旧该把按钮禁用。
    *
-   * `payload` 原样进请求体（daemon 那边不解释、桥那边按动作自己读）—— 这三个动作今天
-   * 不带参数，留着是为了下一个带参的动作不必再改一遍这条通路（以前这里把它丢掉了，
-   * 那种"参数明明传了却没生效"的错最难查）。
+   * `payload` 原样进请求体（daemon 那边不解释、桥那边按动作自己读）—— 今天
+   * `teleop.start` 用它传 `viewer`（Studio 有 3D 预览，按次要无头），另两个不带参数；
+   * 这条通路要留着，否则"参数明明传了却没生效"的错最难查。
    */
   sendAction = (action: string, payload?: Record<string, unknown>): boolean => {
     const method = ACTIONS[action]

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**LiteArm VR Studio** 是 LiteArm 七自由度协作机械臂的操作上位机。它是「本地 Python 程序 + 浏览器界面」：**只有本地程序碰硬件**，界面通过 `127.0.0.1` 上的 WebSocket 与它通信。
+**LiteArm VR Studio** 是 LiteArm 七自由度协作机械臂的操作上位机。它是「本地 Python 程序 + 浏览器界面」，界面通过 `127.0.0.1` 上的 WebSocket 与本地程序通信。
 
 > **VR-only 版本。** 本仓只保留 **VR 遥操控制台**（`/vr`）。手动控制页（关节滑条 / 笛卡尔点动 / 夹爪）、日志页与设置页已连同导航入口及页面专用模块一起删除。`daemon/` 与 `sdk/` 未改动，硬件守护进程和 VR 桥也一行未动。本仓文档描述的是这个版本，不是上游完整版。
 
@@ -20,8 +20,8 @@ litearm-vr-studio-daemon  (Python, 只监听本机, `daemon/`)
 litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电机
 ```
 
-- **本地程序独占机械臂**：自动发现 USB CDC 设备（或 `--port` 指定），以 50 Hz 从 SDK 的缓存帧推送归一化状态；所有 SDK 调用跑在同一条单线程执行器上。急停与失能走**另一条**通道，运动在途时依然可达。
 - **VR 链路不经过上位机**：手柄帧走 头显 → `litearm-vr-bridge` → 遥操（IK）→ 跟随服务 → 机械臂。本地程序通过 zenoh（`--vr-endpoint`，默认 `tcp/127.0.0.1:7447`）从桥读取链路状态，起停、急停与配置也从这条路下发。因此**关闭上位机不会停止正在运行的遥操链路**。
+- **VR 遥操时机械臂归桥的 follow 服务**：桥可用时，本程序**不连** USB CDC 串口（`--port` 可显式覆盖），只经 zenoh 从 `litearm-vr-bridge` 取状态、向它发动作；串口留给桥，双方不抢。启动时自动拉起已安装的桥（systemd 用户级单元），拉起后等它的 WebSocket 端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT`）就绪；启动前就在跑的桥直接复用、不再等（VR 通道会自己重连），退出时也只停**本程序拉起**的那一份 —— 启动前就在跑的桥不归本程序管。上一次会话拉起、这次还在跑的桥由归属标记认出来（命令式记 PID + 进程启动时间，systemd 记 InvocationID + MainPID），退出时同样会停掉，除非设了 `--keep-bridge`。端口已被别的进程占着时，本程序报 `port_occupied`，不启动单元（启动只会因 EADDRINUSE 反复崩溃重启），也不去接管那份桥。桥没装或一直没就绪时，控制台回退到普通 USB 自动发现，保证自己还能用。`--no-bridge` 完全不管理桥，`--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` 退出时保留桥让头显继续遥操。
 - **本地程序同时拥有窗口**：提供静态资源，并用**嵌入式窗口**（`pywebview`）显示。所以只有一个进程，也不需要机器上装任何浏览器。**关掉窗口就是退出程序**——机械臂失能、串口释放；刷新页面则不会退出。
 - **只监听 `127.0.0.1`**：换地址只能改代码 —— 把一个能驱动机械臂的接口暴露到局域网是安全事故，不是配置项。
 
@@ -57,11 +57,11 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电�
   [nvm](https://github.com/nvm-sh/nvm) 或 NodeSource 的仓库装，装完 `node -v` 打出 `v20.`
   以上再执行 `corepack enable`。
 - **Python** 3.10+（运行本地程序）
-- **首次构建需要网络**。机器人模型（URDF + 网格，60 MiB）不在本仓：`pnpm dev` /
+- **首次构建需要网络**。机器人模型（URDF + 网格，上游约 60 MiB）不在本仓：`pnpm dev` /
   `pnpm build` / `pnpm test` 会先从
   [litearm-description](https://github.com/nexform-tech/litearm-description) 取到
-  `public/description/` 再往下跑，之后复用。钉版本的方式与离线办法见
-  [机器人模型](#机器人模型)。
+  `.cache/description/`，再派生出约 6 MiB 的减面预览写入 `public/description/`，
+  之后复用。钉版本的方式与离线办法见 [机器人模型](#机器人模型)。
 - **两个 SDK**（`litearm-python`、`litegrip-python`）——**不在 PyPI 上**：它们以 git
   submodule 的形式随本仓（`sdk/`）发布，版本由 tag 钉住。`make sdk` 一次取回并安装，
   不需要手工 clone。
@@ -87,7 +87,7 @@ pip install -e "daemon[test]"     # 装 fastapi/uvicorn，并提供 litearm-vr-s
 pnpm install && pnpm build         # 构建本地程序要托管的界面
 
 litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会话，不碰硬件
-# litearm-vr-studio-daemon            # 真机：自动发现 USB CDC 设备
+# litearm-vr-studio-daemon            # 真机：拉起已装的 VR 桥；起不来则回退 USB 自动发现
 # litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 # litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.139:7447   # 桥在另一台机器
 ```
@@ -97,6 +97,19 @@ litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整�
 
 启动后会打印实际监听的地址（默认 `http://127.0.0.1:49321/`，被占用会自动换端口）并打开窗口。
 
+**VR 桥的接管。** 真机启动时，本程序会先拉起已安装的 `litearm-vr-bridge`（systemd
+用户级单元 `litearm-vr-bridge`），拉起后等它的 WebSocket 端口就绪（已在跑的桥直接复用、不再等），再让守护进程**不连**
+机械臂串口 —— 那条串口归桥的 follow 服务。桥没装或一直没就绪时，控制台保留串口并
+回退到普通 USB 自动发现。退出时停**本程序拉起**的桥，包括上一次会话拉起、这次仍在
+跑的那一份（用归属标记认出来：命令式记 PID + 进程启动时间，systemd 记 InvocationID +
+MainPID）；在本程序第一次拉起之前就已经在跑的桥不接管、也不停。systemd 模式下的就绪
+判据是单元自己的 `MainPID` 在监听端口；端口被别的进程占着时报 `port_occupied`，不启动
+单元。`--fake` / `--no-vr` / `--no-bridge` 都不管理桥；`--keep-bridge`（或
+`LITEARM_KEEP_BRIDGE=1`）退出时保留桥；桥不在 systemd 里时用 `--bridge-cmd`
+（或 `LITEARM_VR_BRIDGE_CMD`）给启动命令；桥的 WebSocket 端口不是 8765 时用
+`--bridge-port`（或 `BRIDGE_PORT`）。桥的机型/装法等配置不在这里写 ——
+在 VR 页右上角的「配置」里改（`config.schema` 由桥下发）。
+
 升级 SDK：切到 `sdk/<repo>` 里新版本的 tag，然后提交更新后的 submodule 指针即可 ——
 `.gitmodules` 加这个指针是两个版本号唯一的落点，开发、CI、`.deb`、Windows 四条构建路径
 都跟着它走。（机器人模型是另一个外部输入，钉法**不是** submodule，见下。）
@@ -105,35 +118,45 @@ litearm-vr-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整�
 
 3D 视口用的模型是别人仓库里的一个包：
 [`nexform-tech/litearm-description`](https://github.com/nexform-tech/litearm-description)
-(`SE/litearm_description`)。它**不入本仓**：每次 `pnpm dev` / `pnpm build` / `pnpm test`
-之前，`scripts/fetch-description.mjs` 会从那取十个文件到 `public/description/`，守护进程
-托管的 `dist/` 就是从这份副本构建出来的。
+(`SE/litearm_description`)。它**不入本仓**，从上游到最终面板要两步：
 
-两种模式，谁在构建决定拿到哪种：
+1. `scripts/fetch-description.mjs` 把十个文件取到 `.cache/description/` —— 上游原始字节，
+   锁文件钉住并逐个核对的就是这些；
+2. `scripts/build-description.mjs` 对网格做减面，把预览写进 `public/description/`
+   （约 6.5 MiB / 137k 三角形，原始是 63 MiB / 1.31M）。URDF 与所有文件名保持原样，
+   所以 urdf-loader 与守护进程都不需要特殊处理。
+
+`pnpm dev` / `pnpm build` / `pnpm test` 之前这两步都会跑；守护进程托管的 `dist/` 就是从
+派生出来的副本构建的。三种模式，谁在构建决定拿到哪种：
 
 | | 取哪个版本 | 用在哪 |
 | :--- | :--- | :--- |
 | **track**（默认） | 上游最新的 tag；它一动就改写 `description.lock.json` | 本地开发、`pnpm test` —— 上游换了模型，下次构建就能看见 |
 | **locked**（`LITEARM_DESCRIPTION_MODE=locked`） | 恰好是 `description.lock.json` 钉住的 ref，逐个核对哈希 | `make deb`、发布工作流、CI —— 同一棵树，同一个包 |
+| **check**（`--check`、`make description-check`） | 只比较锁文件的 ref 与上游最新 tag；不下载、不写文件 | 每日巡检与发布前拦截 —— 锁落后时发不了版 |
 
 `description.lock.json` 钉的是每个文件的 sha256 而不只是 tag，所以上游挪了 tag 也不会
 悄悄换掉发布产物里的字节。track 模式把它改动之后，**记得提交这个文件** —— 发布构建装哪份
-模型，只由它决定。
+模型，只由它决定。每日巡检发现锁落后会开/刷新 issue；发布工作流在打 tag 前也跑同一条
+检查，锁落后就发不了版。这堵上了本仓曾经带着 v2.0.0 发版、而上游已经是 v2.2.0 的缺口。
 
-每次构建都会拿这些哈希核对磁盘上的副本，约 1.5 秒。track 模式还会向上游要一次 tag 列表
-（一个小请求），没更新就不下载任何东西；locked 模式在文件齐全时一条请求都不发。从没取过
-的机器首次要下约 60 MiB —— 十个文件并行，国内网络约 30 秒。连不上 GitHub 时，把
-`LITEARM_DESCRIPTION_BASE_URL`（文件）与 `LITEARM_DESCRIPTION_GIT_URL`（tag 列表）指向
-镜像，或者在能连的地方跑一次 `make description` 再把 `public/description/` 拷过来。
+每次构建都会拿这些哈希核对缓存里的副本，约 1.5 秒。减面步骤也有缓存：第一次约 2.5 秒，
+之后 0.1 秒以内。track 模式还会向上游要一次 tag 列表（一个小请求），没更新就不下载任何
+东西；locked 模式在文件齐全时一条请求都不发。从没取过的机器首次要下约 60 MiB —— 十个
+文件并行，国内网络约 30 秒。连不上 GitHub 时，把 `LITEARM_DESCRIPTION_BASE_URL`（文件）
+与 `LITEARM_DESCRIPTION_GIT_URL`（tag 列表）指向镜像，或者在能连的地方跑一次
+`make description` 再把 `.cache/description/` 拷过来。
 
 ```bash
-make description                # 现在就去取最新 tag，并更新锁文件
-make description-locked         # 严格按锁文件取，并核对哈希
+make description                # 现在就去取最新 tag，更新锁文件，并派生预览
+make description-locked         # 严格按锁文件取，核对哈希，并派生预览
+make description-check          # 锁文件落后于上游最新 tag 时失败（不下载）
 ```
 
-⚠ `public/description/` 两种模式下都是构建产物，不入 git（`.gitignore`），所以别在里面
-手动"修"模型：下次取回就覆盖，而 `src/description.model.test.ts` 会在它与锁文件对不上、
-或者与视口要驱动的 link / joint 名对不上时判失败。
+⚠ `public/description/` 在 track 与 locked 两种模式下都是派生出来的构建产物，不入 git
+（`.gitignore`），所以别在里面手动"修"模型：下次构建就覆盖，而
+`src/description.model.test.ts` 会在它与锁文件对不上、与视口要驱动的 link / joint 名对不上、
+或者超出预览的三角形预算时判失败。钉住的上游原始字节在 `.cache/description/`，同样不入 git。
 
 **连接机械臂是由前端触发的**，本地程序自己不发起连接 —— 界面加载后经 WebSocket 发一帧
 `{"t":"connect"}` 才去连。所以在 `pnpm build` 之前启动，它看起来一切正常，实际谁也没去连臂：
@@ -193,7 +216,7 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 sha256sum -c "litearm-vr-studio-${version}-linux-amd64.sha256"   # 输出 ...: OK
 chmod +x "litearm-vr-studio-${version}-linux-amd64"
 ./"litearm-vr-studio-${version}-linux-amd64" --fake     # 离线，不碰硬件
-./"litearm-vr-studio-${version}-linux-amd64"            # 真机，自动发现 USB 设备
+./"litearm-vr-studio-${version}-linux-amd64"            # 真机：拉起已装的 VR 桥（起不来则回退 USB）
 ```
 
 完整的环境要求、串口权限与首次激活步骤见 [docs/INSTALL_ZH.md](docs/INSTALL_ZH.md)。
@@ -238,6 +261,7 @@ PyInstaller 悄悄退回它自带的默认图标。
 | `pnpm exec tsc -b` | TypeScript 类型检查 |
 | `make description` | 按上游最新 tag 取回机器人模型，并更新 `description.lock.json` |
 | `make description-locked` | 严格按锁文件取回模型，并核对哈希 |
+| `make description-check` | 锁文件落后于上游最新 tag 时失败（不下载） |
 | `python -m pytest daemon/tests -q` | 本地程序单元测试（不需要硬件） |
 
 **本机装了 ROS 2 时 `pytest` 会在收集阶段崩掉，与本仓库无关**：pytest 按 entry point
@@ -251,11 +275,3 @@ env -u PYTHONPATH python -m pytest daemon/tests -q
 ```
 
 `-p no:launch_testing` **不够**：`launch_ros` 那个入口照样会被加载。
-
----
-
-## 授权许可
-
-本项目采用 **Apache License 2.0** 开源授权协议 - 详见 [LICENSE](LICENSE) 文件。
-
-Copyright © 2026 语道科技 / YuDao. All rights reserved.

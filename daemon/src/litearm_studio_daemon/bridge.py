@@ -37,11 +37,22 @@ LITEARM_KEEP_BRIDGE=1` 时本程序拉起的桥也留下, 标记**保留**, 下�
 **两个 studio 同时开着。** 归属标记只由写它的 daemon 清除：退出时先比对标记里的
 `owner_pid`，发现已经被另一个 studio 接管就保留。否则第二个 studio 覆盖标记后，
 第一个 studio 退出会把第二个的标记删掉，那条桥就失去跨会话归属（review #24
-follow-up）。接管一份旧标记时也会把 owner 改写成当前进程，避免两个实例同时接管。
+follow-up）。"读标记 → 核对 → 接管"这一段在按端口分的锁文件
+(:data:`OWNER_LOCK_TEMPLATE`) 里做，且**标记写成功之后才算接管**：两个进程同时看到
+同一份旧标记时，只有一个能把它改写成自己，另一个随后看到的是活着的 owner。
+
+**退出前再核对一次归属。** 本进程拉起单元时也把 InvocationID 留在内存里，退出时
+不能只凭 `_started_by_us` 就去 `systemctl stop`：单元可能在会话期间死掉、被另一个
+studio 换成了新的一份（新的 InvocationID，标记也换了 owner）。归属标记已属于另一个
+活着的 studio、或 InvocationID 与内存里的对不上、或读不出来时，**既不停也不清标记**
+—— 停错一份桥比多留一份更难收拾（issue #30 review）。没有 InvocationID 的旧标记
+还要核对 MainPID 的进程指纹；连指纹都没有的旧标记不接管、不拿停止权（PID 会被复用）。
 
 **端口被外人占着时不能交出串口。** `start()` 只在桥**确实可用**时返回 True；
 ``port_occupied`` 返回 False，启动路径因此保留机械臂串口 —— 否则串口被让给一个
-不是桥的进程，控制台和 VR 同时不可用，正是本模块要避免的形状。
+不是桥的进程，控制台和 VR 同时不可用，正是本模块要避免的形状。命令式路径下
+"端口有人在听"还不够：复用前先做一次最小 WebSocket 握手，答不出协议的就当外人
+（一个随便的 TCP 监听者也会让旧实现把串口交出去）。
 
 **端口不等于归属。** 原来只看"8765 有没有人答"就宣布就绪: 一个手工起的桥占着端口时,
 `Restart=always` 的单元会一直因 `EADDRINUSE` 崩溃重启, 而本程序却报 ready, 退出时
@@ -51,6 +62,8 @@ follow-up）。接管一份旧标记时也会把 owner 改写成当前进程，�
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import logging
 import os
@@ -60,9 +73,10 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set
 
 from . import obs
 
@@ -75,6 +89,7 @@ __all__ = [
     "KEEP_ENV",
     "NO_SUCH_PORT",
     "OWNER_FILE_TEMPLATE",
+    "OWNER_LOCK_TEMPLATE",
     "STATE_DIR_ENV",
     "UNIT",
     "keep_requested",
@@ -102,6 +117,11 @@ STATE_DIR_ENV = "LITEARM_STUDIO_STATE_DIR"
 #: 归属标记文件名. 内容只记"哪一份桥是本程序拉起的", 不记任何设备或用户数据.
 OWNER_FILE_NAME = "bridge-owner.json"  # v1 单文件；v2 起按端口分文件
 OWNER_FILE_TEMPLATE = "bridge-owner-{port}.json"
+
+#: 归属标记的锁文件（按端口分）。"读标记 → 核对 → 接管 / 清理"必须在它里面做，
+#: 否则两个 studio 会同时读到同一份旧标记，都以为自己接管成功（issue #30 review）。
+#: 锁文件本身不删：unlink 会让第三个进程在旧 inode 之外拿到同一把锁。
+OWNER_LOCK_TEMPLATE = "bridge-owner-{port}.lock"
 
 #: 标记格式版本; 读到不认识的版本就当没有 (旧版程序写的标记不能拿来杀进程).
 _OWNER_VERSION = 2
@@ -197,6 +217,63 @@ def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> boo
             return True
     except OSError:
         return False
+
+
+#: 复用命令式桥之前先做一次最小 WebSocket 握手。端口有人答不等于答的是桥：
+#: 现场随便一个 TCP 监听者（另一个服务的端口写错、半死的旧进程）都能让旧实现
+#: 把机械臂串口交出去。握手要核对 101 + `Sec-WebSocket-Accept`，证明对面确实
+#: 按我们给的 key 说了 WebSocket（issue #30 review follow-up）。
+PROBE_TIMEOUT_S = 1.5
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def _probe_websocket(port: int, host: str = "127.0.0.1",
+                     timeout: float = PROBE_TIMEOUT_S) -> bool:
+    """`port` 上是不是一个 WebSocket 服务（最小 HTTP Upgrade 握手）。
+
+    VR 桥的头显边就是 WebSocket。只握一次手就关掉连接，不发帧、不改状态；
+    桥侧会把这次连接当成一个立刻断开客户端，与头显重连走同一条路径。
+    """
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    request = (
+        "GET / HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "\r\n"
+    ).encode("ascii")
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(request)
+            received = b""
+            while b"\r\n\r\n" not in received:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    return False
+                received += chunk
+                if len(received) > 65536:  # 不是握手应答, 不值得再等
+                    return False
+    except OSError:
+        return False
+    head = received.split(b"\r\n\r\n", 1)[0].decode("iso-8859-1", "replace")
+    lines = head.split("\r\n")
+    status = lines[0].split() if lines else []
+    if len(status) < 2 or status[1] != "101":
+        return False
+    headers: Dict[str, str] = {}
+    for line in lines[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            headers[name.strip().lower()] = value.strip()
+    if headers.get("upgrade", "").lower() != "websocket":
+        return False
+    expected = base64.b64encode(
+        hashlib.sha1((key + _WS_GUID).encode("ascii")).digest()
+    ).decode("ascii")
+    return headers.get("sec-websocket-accept", "") == expected
 
 
 def _int_or_0(value: Any) -> int:
@@ -405,8 +482,9 @@ def _pid_listens_on(pid: int, port: int) -> Optional[bool]:
 class BridgeManager:
     """拉起并收尾 `litearm-vr-bridge`。
 
-    可注入的几点 (`runner` / `popen` / `port_open` / `sleep` / `state_dir` /
-    `process_identity` / `process_listens`) 只为单元测试 —— 生产路径一个参数都不传。
+    可注入的几点 (`runner` / `popen` / `port_open` / `probe` / `sleep` /
+    `state_dir` / `process_identity` / `process_listens`) 只为单元测试 ——
+    生产路径一个参数都不传。
     """
 
     def __init__(
@@ -419,6 +497,7 @@ class BridgeManager:
         runner: Optional[Callable[..., Any]] = None,
         popen: Optional[Callable[..., Any]] = None,
         port_open: Optional[Callable[[int], bool]] = None,
+        probe: Optional[Callable[[int], bool]] = None,
         sleep: Optional[Callable[[float], None]] = None,
         state_dir: Optional[Path] = None,
         process_identity: Optional[Callable[[int], Optional[str]]] = None,
@@ -431,6 +510,7 @@ class BridgeManager:
         self._run = runner or subprocess.run
         self._popen = popen or subprocess.Popen
         self._port_open = port_open or _port_open
+        self._probe = probe or _probe_websocket
         self._sleep = sleep or time.sleep
         self._state_dir = Path(state_dir) if state_dir is not None else _default_state_dir()
         self._process_identity = process_identity or _process_identity
@@ -439,10 +519,15 @@ class BridgeManager:
         self._started_by_us = False
         #: 上一次会话留下的桥被接管时, 这里存它的标记 (停的时候按标记里的 mode 走).
         self._adopted: Optional[Dict[str, Any]] = None
+        #: 本次拉起桥时写下的标记。systemd 路径退出时靠内存里这份 InvocationID
+        #: 核对"现在跑的还是不是当初拉起的那一份" —— 不能只凭 `_started_by_us`。
+        self._own_record: Optional[Dict[str, Any]] = None
         #: 只缓存**确定**的答案 (loaded / not-found); 一次临时 systemctl 失败不缓存。
         self._unit_loaded: Optional[bool] = None
         #: `start()` 的结局; 页面经 `vr_conn` 的 `bridge` 字段读它 (issue #14)。
         self._status: Optional[BridgeStatus] = None
+        #: 归属锁的可重入深度 (写标记/清标记会在 `_adopt_left_over` 的锁里再取一次).
+        self._owner_lock_depth = 0
 
     # ------------------------------------------------------------------ 探询
     @property
@@ -467,6 +552,71 @@ class BridgeManager:
         旧桥仍然"被记得"，下次用旧端口启动还能接管并收掉它。
         """
         return self._state_dir / OWNER_FILE_TEMPLATE.format(port=int(self._port))
+
+    @property
+    def owner_lock_file(self) -> Path:
+        """归属标记的按端口锁文件 (只排"读-改-写"这一段, 不覆盖整个桥生命周期)."""
+        return self._state_dir / OWNER_LOCK_TEMPLATE.format(port=int(self._port))
+
+    @contextmanager
+    def _owner_lock(self) -> Iterator[None]:
+        """按端口文件锁; 同一个 manager 内可重入 (写/清标记在接管锁里再取).
+
+        取不到锁 (状态目录不可写、Windows 上的重试超时) 时**继续执行而不加锁**:
+        归属标记本来就有写失败的分支, 这里没必要比它更硬。锁文件不删除 ——
+        删掉之后第三个进程会在新 inode 上另取一把锁。
+        """
+        if self._owner_lock_depth:
+            self._owner_lock_depth += 1
+            try:
+                yield
+            finally:
+                self._owner_lock_depth -= 1
+            return
+        fd: Optional[int] = None
+        locked = False
+        try:
+            path = self.owner_lock_file
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            except OSError as exc:
+                log.warning("无法打开 VR 桥归属标记锁 (%s): %s", path, exc)
+                fd = None
+            if fd is not None:
+                try:
+                    if os.name == "posix":
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_EX)
+                    else:
+                        import msvcrt
+                        if os.fstat(fd).st_size == 0:
+                            os.write(fd, b"\0")
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    locked = True
+                except OSError as exc:
+                    log.warning("无法获取 VR 桥归属标记锁 (%s): %s", path, exc)
+            self._owner_lock_depth = 1
+            try:
+                yield
+            finally:
+                self._owner_lock_depth = 0
+                if locked and fd is not None:
+                    try:
+                        if os.name == "posix":
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                        else:
+                            os.lseek(fd, 0, os.SEEK_SET)
+                            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def _systemctl(self, *args: str, timeout: float = _SYSTEMCTL_TIMEOUT_S) -> Any:
         return self._run(["systemctl", "--user", *args],
@@ -557,8 +707,12 @@ class BridgeManager:
             return None
         return data
 
-    def _write_owner(self, record: Dict[str, Any]) -> None:
-        """原子地写标记: 崩溃在写一半时, 下次读到的要么是旧标记, 要么是完整的新标记."""
+    def _write_owner(self, record: Dict[str, Any]) -> bool:
+        """原子地写标记: 崩溃在写一半时, 下次读到的要么是旧标记, 要么是完整的新标记.
+
+        返回是否写成功 —— 接管**只在写成功之后才提交**，否则两个 studio 会都以为
+        自己接管了同一条桥（issue #30 review）。
+        """
         path = self.owner_file
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         # 记下**写这份标记的 daemon**。下一次会话看到 owner 还活着时不能接管：
@@ -568,38 +722,43 @@ class BridgeManager:
             "owner_pid": os.getpid(),
             "owner_identity": self._process_identity(os.getpid()),
         }
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps({"version": _OWNER_VERSION, **record}),
-                           encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError as exc:
-            log.warning("写入 VR 桥归属标记失败 (%s): %s", path, exc)
+        with self._owner_lock():
             try:
-                tmp.unlink()
-            except OSError:
-                pass
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps({"version": _OWNER_VERSION, **record}),
+                               encoding="utf-8")
+                os.replace(tmp, path)
+            except OSError as exc:
+                log.warning("写入 VR 桥归属标记失败 (%s): %s", path, exc)
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return False
+        return True
 
     def _clear_owner(self, *, force: bool = False) -> None:
         """清掉归属标记；默认只清**自己写的那一份**。
 
         ``force`` 用于清理已经失效的旧标记（进程没了 / 单元被替换）。退出路径不能
         无条件删除：另一个 studio 可能在本次会话期间接管并覆盖了标记，删掉它会让
-        那条桥失去跨会话归属（review #24 follow-up）。
+        那条桥失去跨会话归属（review #24 follow-up）。读-判-删整段在归属锁里做，
+        否则第二个 studio 可能在"读完"与"删掉"之间接管（issue #30 review）。
         """
-        record = self._read_owner()
-        if not force and record is not None:
-            owner_pid = _int_or_0(record.get("owner_pid"))
-            if owner_pid > 0 and owner_pid != os.getpid():
-                log.info("归属标记已由另一个 studio (pid %d) 接管, 本次不清除",
-                         owner_pid)
+        with self._owner_lock():
+            record = self._read_owner()
+            if not force and record is not None:
+                owner_pid = _int_or_0(record.get("owner_pid"))
+                if owner_pid > 0 and owner_pid != os.getpid():
+                    log.info("归属标记已由另一个 studio (pid %d) 接管, 本次不清除",
+                             owner_pid)
+                    return
+            try:
+                self.owner_file.unlink()
+            except FileNotFoundError:
                 return
-        try:
-            self.owner_file.unlink()
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            log.warning("清除 VR 桥归属标记失败 (%s): %s", self.owner_file, exc)
+            except OSError as exc:
+                log.warning("清除 VR 桥归属标记失败 (%s): %s", self.owner_file, exc)
 
     def _owner_is_live(self, record: Dict[str, Any]) -> bool:
         """写这份标记的 daemon 是否还活着（按 PID + 进程指纹核对）。"""
@@ -612,80 +771,106 @@ class BridgeManager:
             return self._process_identity(owner_pid) == identity
         return _pid_alive(owner_pid) is True
 
+    def _claim(self, record: Dict[str, Any]) -> bool:
+        """把标记改写成当前进程；**写成功才算接管**（调用方须持有归属锁）.
+
+        写失败时不能置 `_started_by_us`：退出路径会因此去停一份没有记录的桥；
+        两个 studio 同时读旧标记时也会都以为自己接管了（issue #30 review）。
+        """
+        if not self._write_owner(record):
+            log.warning("无法写入 VR 桥归属标记, 本次不接管 (退出时不会停它)")
+            return False
+        self._adopted = record
+        self._started_by_us = True
+        return True
+
     def _adopt_left_over(self) -> bool:
         """上一次会话留下的桥还活着就接管它 (退出时收掉); 不是我们的则不动.
 
         接管 = `_started_by_us` 置真, 停的时候按标记里的 mode 走 —— 命令式按
         PID + 进程指纹, systemd 按单元。标记对不上 (进程没了、PID 被复用、单元被
         重起过) 时清掉, 后续按"别人的桥"处理。
+
+        "读标记 → 核对 → 改写 owner"整段在按端口锁文件里做，两个 studio 同时
+        启动时只有一个能接管（issue #30 review）。
         """
-        record = self._read_owner()
-        if record is None:
-            return False
-        # 端口不同的标记属于另一套配置; 留着, 别让这次启动把它当垃圾清了。
-        if _int_or_0(record.get("port")) != self._port:
-            return False
-        owner_pid = _int_or_0(record.get("owner_pid"))
-        if owner_pid > 0 and owner_pid != os.getpid() and self._owner_is_live(record):
-            # 另一个 studio 还在用这条桥：复用可以，但绝不能接管后在它退出时停掉。
-            log.info("VR 桥由仍在运行的 studio (pid %d) 管理, 本次复用而不接管",
-                     owner_pid)
-            return False
-        mode = record.get("mode")
-        if mode == "command":
-            pid = _int_or_0(record.get("pid"))
-            identity = record.get("identity")
-            if pid <= 0 or not identity:
-                self._clear_owner(force=True)
+        with self._owner_lock():
+            record = self._read_owner()
+            if record is None:
                 return False
-            current = self._process_identity(pid)
-            if current is None:
-                if _pid_alive(pid) is False:
+            # 端口不同的标记属于另一套配置; 留着, 别让这次启动把它当垃圾清了。
+            if _int_or_0(record.get("port")) != self._port:
+                return False
+            owner_pid = _int_or_0(record.get("owner_pid"))
+            if owner_pid > 0 and owner_pid != os.getpid() and self._owner_is_live(record):
+                # 另一个 studio 还在用这条桥：复用可以，但绝不能接管后在它退出时停掉。
+                log.info("VR 桥由仍在运行的 studio (pid %d) 管理, 本次复用而不接管",
+                         owner_pid)
+                return False
+            mode = record.get("mode")
+            if mode == "command":
+                pid = _int_or_0(record.get("pid"))
+                identity = record.get("identity")
+                if pid <= 0 or not identity:
                     self._clear_owner(force=True)
-                else:
-                    log.warning("无法核对上一次会话留下的 VR 桥进程 %d, 本次不接管",
-                                pid)
+                    return False
+                current = self._process_identity(pid)
+                if current is None:
+                    if _pid_alive(pid) is False:
+                        self._clear_owner(force=True)
+                    else:
+                        log.warning("无法核对上一次会话留下的 VR 桥进程 %d, 本次不接管",
+                                    pid)
+                    return False
+                if current != identity:
+                    self._clear_owner(force=True)
+                    return False
+                # 把 owner 改写成当前进程：第二个 studio 再启动时看到的是活着的我们，
+                # 不会同时接管同一条桥（review #24 follow-up）。
+                if not self._claim(record):
+                    return False
+                log.info("接管上一次会话留下的 VR 桥进程 (pid %d)", pid)
+                return True
+            # systemd
+            props = self._unit_properties("InvocationID", "ActiveState", "MainPID")
+            if not props:
+                # systemctl 临时失败: 标记先留着, 下次再试。
                 return False
-            if current != identity:
+            invocation = record.get("invocation_id")
+            if invocation:
+                if props.get("InvocationID") != invocation:
+                    # 单元被别处 start/restart 过 —— 现在跑的那一份不是我们拉起的。
+                    self._clear_owner(force=True)
+                    return False
+            else:
+                # `systemctl start` 返回时 InvocationID 可能还没落定。按 MainPID
+                # 核对，并且必须连**进程启动指纹**一起对：PID 会被复用，只比 PID
+                # 会把无关的一次运行认成我们的（issue #30 review）。
+                main_pid = _int_or_0(record.get("main_pid"))
+                if main_pid <= 0 or _int_or_0(props.get("MainPID")) != main_pid:
+                    self._clear_owner(force=True)
+                    return False
+                saved_identity = record.get("main_pid_identity")
+                current_identity = self._process_identity(main_pid)
+                if not saved_identity or not current_identity \
+                        or saved_identity != current_identity:
+                    # 旧版标记没有指纹：既然无法确认是同一个进程，就不拿停止权。
+                    log.info("VR 桥单元的标记没有可核对的进程指纹 (pid %d), 本次不接管",
+                             main_pid)
+                    self._clear_owner(force=True)
+                    return False
+                current = props.get("InvocationID") or ""
+                if current:
+                    record = {**record, "invocation_id": current,
+                              "main_pid_identity": current_identity}
+            if props.get("ActiveState", "") not in _RUNNING_UNIT_STATES:
                 self._clear_owner(force=True)
                 return False
-            self._adopted = record
-            self._started_by_us = True
-            # 把 owner 改写成当前进程：第二个 studio 再启动时看到的是活着的我们，
-            # 不会同时接管同一条桥（review #24 follow-up）。
-            self._write_owner(record)
-            log.info("接管上一次会话留下的 VR 桥进程 (pid %d)", pid)
+            # 同命令式：接管后把 owner 改成当前进程，并补上现在能读到的 InvocationID。
+            if not self._claim(record):
+                return False
+            log.info("接管上一次会话留下的 VR 桥单元 %s", self._unit)
             return True
-        # systemd
-        props = self._unit_properties("InvocationID", "ActiveState", "MainPID")
-        if not props:
-            # systemctl 临时失败: 标记先留着, 下次再试。
-            return False
-        invocation = record.get("invocation_id")
-        if invocation:
-            if props.get("InvocationID") != invocation:
-                # 单元被别处 start/restart 过 —— 现在跑的那一份不是我们拉起的。
-                self._clear_owner(force=True)
-                return False
-        else:
-            # `systemctl start` 返回时 InvocationID 可能还没落定。按 MainPID 核对：
-            # 单元仍在跑且 PID 对得上，就认这份标记（issue #30）。
-            main_pid = _int_or_0(record.get("main_pid"))
-            if main_pid <= 0 or _int_or_0(props.get("MainPID")) != main_pid:
-                self._clear_owner(force=True)
-                return False
-            current = props.get("InvocationID") or ""
-            if current:
-                record = {**record, "invocation_id": current}
-        if props.get("ActiveState", "") not in _RUNNING_UNIT_STATES:
-            self._clear_owner(force=True)
-            return False
-        self._adopted = record
-        self._started_by_us = True
-        # 同命令式：接管后把 owner 改成当前进程，并补上现在能读到的 InvocationID。
-        self._write_owner(record)
-        log.info("接管上一次会话留下的 VR 桥单元 %s", self._unit)
-        return True
 
     def _record_command_owner(self) -> None:
         if self._proc is None:
@@ -709,15 +894,32 @@ class BridgeManager:
             self._sleep(_OWNER_INVOCATION_RETRY_S)
             props = self._unit_properties("InvocationID", "MainPID")
             invocation = props.get("InvocationID") or None
+        original = (self._own_record or {}).get("invocation_id")
+        if original:
+            # `_record_unit_owner` 会在就绪后再补记一次 (MainPID 可能这时才落定)。
+            # 保住**最初**拉起时那一份 InvocationID: 若这期间单元被别处重启过，
+            # 不能把新的一份记成自己的，否则退出时就会去停别人的桥。
+            if invocation and invocation != original:
+                log.info("VR 桥单元在启动期间被重启 (InvocationID %s != %s), "
+                         "保留最初的归属", invocation, original)
+            invocation = original
         if not invocation:
             log.warning("读不到 %s 的 InvocationID, 本次无法留下完整归属标记",
                         self._unit)
-        self._write_owner({
+        main_pid = _int_or_0(props.get("MainPID"))
+        record = {
             "mode": "systemd",
             "port": self._port,
             "invocation_id": invocation,
-            "main_pid": _int_or_0(props.get("MainPID")) or None,
-        })
+            "main_pid": main_pid or None,
+            # 没有 InvocationID 的标记下次只能按 MainPID 认领；PID 会被复用，
+            # 所以连进程启动指纹一起记（issue #30 review）。
+            "main_pid_identity": self._process_identity(main_pid) if main_pid > 0 else None,
+        }
+        # 退出时要靠内存里这份 InvocationID 核对"现在跑的还是不是当初那份"
+        # —— 标记写失败也不影响核对（issue #30 review）。
+        self._own_record = record
+        self._write_owner(record)
 
     # ------------------------------------------------------------------ 就绪
     def _systemd_pre_start(self) -> Optional[str]:
@@ -807,6 +1009,19 @@ class BridgeManager:
             return state != "port_occupied"
         if self._command is not None:
             if self._any_ready_port():
+                # 端口有人答还不够: 握手不成 WebSocket 就不是桥。把机械臂串口交给
+                # 一个随便的 TCP 监听者, 控制台和 VR 会同时不可用（issue #30 review）。
+                if not self._probe(self._port):
+                    log.warning("端口 %d 上的进程不是 VR 桥 (WebSocket 握手失败): "
+                                "不交出串口, 也不把它当成已就绪", self._port)
+                    obs.warning(obs.BRIDGE_START_FAILED,
+                                body="VR 桥端口被其他进程占用",
+                                fields={"mode": mode, "port": self._port,
+                                        "reason": "port_occupied"})
+                    self._status = BridgeStatus("port_occupied", mode=mode,
+                                                port=self._port,
+                                                command=self._command)
+                    return False
                 # 已在跑的不归我们管: 退出时也不去停它 (可能是开机自启或现场手工起的)。
                 log.info("VR 桥已在运行, 复用它；本次退出不会停它")
                 self._status = BridgeStatus("reused", mode=mode, port=self._port,
@@ -880,6 +1095,9 @@ class BridgeManager:
             pid = _int_or_0(record.get("pid"))
             if pid > 0 and self._process_listens(pid, self._port) is False:
                 return "port_occupied"
+            # 接管同样是把串口交出去: 端口上的进程得真的说 WebSocket 才行。
+            if not self._probe(self._port):
+                return "port_occupied"
             return "adopted"
         props = self._unit_properties("MainPID")
         main_pid = _int_or_0(props.get("MainPID")) or _int_or_0(record.get("main_pid"))
@@ -928,23 +1146,46 @@ class BridgeManager:
         log.info("已启动 VR 桥服务 %s, 等待端口 %d 就绪", self._unit, self._port)
         return True
 
+    def _bridge_owned_elsewhere(self) -> bool:
+        """归属标记是否已属于另一个**活着的** studio.
+
+        退出路径在停桥/清标记之前先问它：单元可能在会话期间死掉、被另一个 studio
+        换成新的一份并接管了标记；这时停下去就是停别人的桥（issue #30 review）。
+        """
+        with self._owner_lock():
+            record = self._read_owner()
+        if record is None:
+            return False
+        owner_pid = _int_or_0(record.get("owner_pid"))
+        if owner_pid <= 0 or owner_pid == os.getpid():
+            return False
+        return self._owner_is_live(record)
+
     def stop(self, *, force: bool = False) -> None:
         """停掉**本程序拉起的**桥 (含上一次会话留下、本次接管的)。
 
         ``force`` 用于启动失败后的清理: 此时即使 ``--keep-bridge`` 也不留。
         不是自己拉起的一律不动; 停成功才清归属标记 (停失败就留着, 下次再试)。
+        归属已经不在本进程手里、或核对不出"现在跑的还是当初那份"时，既不停也不清
+        —— 多留一份桥可以下次再收，停错一份就找不回来了（issue #30 review）。
         """
         if not self._started_by_us:
             return
         self._started_by_us = False
-        record = self._adopted
+        # 本次拉起的桥也要有内存里的记录：systemd 路径不能只凭 `_started_by_us`
+        # 就去 stop（单元可能已被别处替换，issue #30 review）。
+        record = self._adopted or self._own_record
         self._adopted = None
+        self._own_record = None
         if self._keep and not force:
             log.info("%s 已设置, 退出后保留 VR 桥", KEEP_ENV)
             kept_mode = str((record or {}).get("mode") or
                             ("command" if self._proc else "systemd"))
             obs.info(obs.BRIDGE_KEPT, body="退出后保留 VR 桥",
                      fields={"mode": kept_mode})
+            return
+        if self._bridge_owned_elsewhere():
+            log.info("VR 桥归属已被另一个 studio 接管, 本次不停止也不清标记")
             return
         if self._proc is not None:
             stopped = self._stop_command()
@@ -961,18 +1202,25 @@ class BridgeManager:
             self._clear_owner()
 
     def _stop_unit(self, *, expected_invocation: Optional[str] = None) -> bool:
-        if expected_invocation:
-            # 接管后单元可能被别处 restart 过；现在跑的那一份不是我们拉起的，
-            # 不能按旧 InvocationID 去停它。
-            props = self._unit_properties("InvocationID")
-            if not props:
-                log.warning("无法核对 %s 的 InvocationID, 本次不停止", self._unit)
-                return False
-            current = props.get("InvocationID") or ""
-            if current and current != expected_invocation:
-                log.info("VR 桥单元已被别处重启 (InvocationID %s != %s), 本次不停止",
-                         current, expected_invocation)
-                return True
+        """停本进程拉起 (或接管) 的那一份单元；核对不通过就**不停也不清标记**.
+
+        没有 InvocationID 的旧标记、systemctl 读不出结果、或单元已经被别处换过，
+        都无法证明现在跑的是我们那一份 —— 这时宁可留着它，退出路径再去停一份
+        来路不明的单元只会伤到别人的会话（issue #30 review）。
+        """
+        if not expected_invocation:
+            log.warning("没有可核对的 InvocationID, 本次不停止 %s", self._unit)
+            return False
+        # 单元可能被别处 restart 过；现在跑的那一份不是我们拉起的，不能停。
+        props = self._unit_properties("InvocationID")
+        if not props:
+            log.warning("无法核对 %s 的 InvocationID, 本次不停止", self._unit)
+            return False
+        current = props.get("InvocationID") or ""
+        if current != expected_invocation:
+            log.info("VR 桥单元已不是本进程拉起的那一份 (InvocationID %s != %s), "
+                     "本次不停止也不清标记", current or "(空)", expected_invocation)
+            return False
         try:
             completed = self._systemctl("stop", self._unit,
                                         timeout=_SYSTEMCTL_ACTION_TIMEOUT_S)

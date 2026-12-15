@@ -26,24 +26,24 @@ Linux 单文件版刻意不带扩展名，因此：
 
 ### 2.1 下载并校验
 
-在下载目录执行以下命令。示例使用 0.3.0 版本，请把 `version` 改成最新版本号。
+在下载目录执行以下命令。示例使用 0.4.1 版本；最新版本见[发布页](https://github.com/nexform-tech/litearm-vr-studio/releases)，请把 `version` 改成对应版本号。
 
 ```bash
 mkdir -p ~/Downloads
 cd ~/Downloads
-version=0.3.0
+version=0.4.1
 base="https://github.com/nexform-tech/litearm-vr-studio/releases/download/v${version}"
 curl -LO "$base/litearm-vr-studio_${version}_amd64.deb"
 curl -LO "$base/litearm-vr-studio_${version}_amd64.deb.sha256"
 sha256sum -c "litearm-vr-studio_${version}_amd64.deb.sha256"
-# litearm-vr-studio_0.3.0_amd64.deb: OK
+# litearm-vr-studio_0.4.1_amd64.deb: OK
 ```
 
 ### 2.2 安装
 
 ```bash
 cd ~/Downloads
-sudo apt install ./litearm-vr-studio_0.3.0_amd64.deb
+sudo apt install ./litearm-vr-studio_0.4.1_amd64.deb
 ```
 
 请使用 `apt install ./文件名.deb`，不要用 `dpkg -i`。apt 会自动处理依赖，并在系统低于 Ubuntu 22.04 / Debian 12 时拒绝安装，避免装好后因缺少 `GLIBC_2.35` 无法启动。
@@ -59,9 +59,9 @@ litearm-vr-studio
 litearm-vr-studio --fake     # 离线模式：无需硬件的完整会话
 ```
 
-程序会打印监听地址（默认 `http://127.0.0.1:49321/`）并打开窗口。端口被占用时会自动换用下一个空闲端口，**请以打印出的地址为准**。这个窗口就是完整的操作界面，而且它属于这个程序：**关掉窗口就是退出程序**，机械臂随之失能、串口随之释放。刷新页面不会退出——只有关窗口才会。
+程序会打印监听地址（默认 `http://127.0.0.1:49321/`）并打开窗口。端口被占用时会自动换用下一个空闲端口，**请以打印出的地址为准**。这个窗口就是完整的操作界面，而且它属于这个程序：**关掉窗口就是退出程序**；本程序拉起的桥也会一起停掉（除非设置了 `--keep-bridge`）。刷新页面不会退出——只有关窗口才会。
 
-在一个实例还在跑的时候再次启动 `litearm-vr-studio`，不会另起第二个程序，而是**把那个实例的窗口抬到前面**。这一点很要紧：第二个程序连不上机械臂——串口握在第一个进程手里。显式要求某种会话的选项（`--port`、`--fake`、`--can-channel`、`--ui-dir` 等）例外，它们会另起一个实例，因为复用等于把这些选择静默丢掉。**版本不同**的在跑实例也不复用：装了新版之后，新版会照常启动。要无界面运行用 `litearm-vr-studio --no-open`，那时界面可以用浏览器连打印出的地址。
+在一个实例还在跑的时候再次启动 `litearm-vr-studio`，不会另起第二个程序，而是**把那个实例的窗口抬到前面**。这一点很要紧：第二个程序驱动不了同一条臂——串口（或持有它的桥）归第一个进程管理。显式要求某种会话的选项（`--port`、`--fake`、`--can-channel`、`--ui-dir` 等）例外，它们会另起一个实例，因为复用等于把这些选择静默丢掉。**版本不同**的在跑实例也不复用：装了新版之后，新版会照常启动。要无界面运行用 `litearm-vr-studio --no-open`，那时界面可以用浏览器连打印出的地址。
 
 ### 2.4 安装包写入的内容
 
@@ -94,7 +94,7 @@ sudo apt remove litearm-vr-studio
 ```bash
 mkdir -p ~/Applications
 cd ~/Applications
-version=0.3.0
+version=0.4.1
 base="https://github.com/nexform-tech/litearm-vr-studio/releases/download/v${version}"
 curl -LO "$base/litearm-vr-studio-${version}-linux-amd64"
 curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
@@ -104,8 +104,8 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 
 ```bash
 cd ~/Applications
-sha256sum -c litearm-vr-studio-0.3.0-linux-amd64.sha256
-# litearm-vr-studio-0.3.0-linux-amd64: OK
+sha256sum -c litearm-vr-studio-0.4.1-linux-amd64.sha256
+# litearm-vr-studio-0.4.1-linux-amd64: OK
 ```
 
 `.sha256` 文件里记录的是可执行文件的文件名，因此两个文件必须放在同一目录下，`sha256sum -c` 才能通过。移动了可执行文件，就要连同校验文件一起移动。
@@ -114,8 +114,8 @@ sha256sum -c litearm-vr-studio-0.3.0-linux-amd64.sha256
 
 ```bash
 cd ~/Applications
-chmod +x litearm-vr-studio-0.3.0-linux-amd64
-./litearm-vr-studio-0.3.0-linux-amd64
+chmod +x litearm-vr-studio-0.4.1-linux-amd64
+./litearm-vr-studio-0.4.1-linux-amd64
 ```
 
 程序会打印监听地址（默认 `http://127.0.0.1:49321/`）并自动打开窗口。端口被占用时请以打印出的地址为准。
@@ -146,7 +146,7 @@ chmod +x litearm-vr-studio-0.3.0-linux-amd64
 | `--no-can-setup` | 不尝试通过 `pkexec` 拉起 CAN 接口 |
 | `--verbose` | 输出调试日志 |
 
-完整参数见 `litearm-vr-studio --help`；单文件版请执行 `./litearm-vr-studio-0.3.0-linux-amd64 --help`。
+完整参数见 `litearm-vr-studio --help`；单文件版请执行 `./litearm-vr-studio-0.4.1-linux-amd64 --help`。
 
 ## 4. 在 Windows 上安装
 
@@ -157,7 +157,7 @@ chmod +x litearm-vr-studio-0.3.0-linux-amd64
 校验下载文件：在文件所在目录执行以下命令，并将输出与 `.sha256` 文件的内容比对。
 
 ```powershell
-certutil -hashfile litearm-vr-studio-0.3.0-windows-amd64.exe SHA256
+certutil -hashfile litearm-vr-studio-0.4.1-windows-amd64.exe SHA256
 ```
 
 可执行文件没有代码签名，首次运行时 Windows 会提示「Windows 已保护你的电脑」。点击**更多信息**，再点击**仍要运行**，否则程序无法启动。**不要**为此关闭整台电脑的 SmartScreen。
@@ -215,20 +215,35 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tt
 
 Linux 上结构化日志在 `$XDG_STATE_HOME/litearm-vr-studio`（默认 `~/.local/state/litearm-vr-studio`；`--log-dir` 或 `LITEARM_STUDIO_LOG_DIR` 可改），夹爪的实测标定文件在 `~/.litegrip/<channel>_calibration.json`。
 
-卸载程序不会删除这些内容，需要手动清理：
+VR 控制台还会编辑**桥的**设置。桥把这些设置放在 `$XDG_CONFIG_HOME/litearm-vr-bridge/`（默认 `~/.config/litearm-vr-bridge/`）：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `overrides.json` | 控制台「链路配置」里保存的值——机械臂构型、遥操 home 位姿、跟随、桥服务与安全；它们压过部署时的 `EnvironmentFile` |
+| `arms.json` | 控制台「臂映射」卡里确认过的机械臂串口与夹爪口 |
+
+用户级桥的日志在 `$XDG_STATE_HOME/litearm-vr-bridge/logs`（默认 `~/.local/state/litearm-vr-bridge/logs`）；系统级桥写在 `/var/log/litearm-vr-bridge`。
+
+卸载控制台不会删除这些内容：
 
 ```bash
 sudo apt remove litearm-vr-studio                          # 安装包方式
-rm ~/Applications/litearm-vr-studio-0.3.0-linux-amd64     # 单文件方式
+rm ~/Applications/litearm-vr-studio-0.4.1-linux-amd64     # 单文件方式
 rm -rf ~/.config/litearm-vr-studio ~/.local/state/litearm-vr-studio
 rm ~/.litegrip/<channel>_calibration.json                 # 夹爪实测标定
+```
+
+桥的文件是另一套；只有在同时卸载桥时才需要删除：
+
+```bash
+rm -rf ~/.config/litearm-vr-bridge ~/.local/state/litearm-vr-bridge
 ```
 
 ## 9. 常见问题
 
 | 现象 | 原因与处理 |
 | :--- | :--- |
-| `bash: ./litearm-vr-studio-0.3.0-linux-amd64: Permission denied` | 单文件版没有执行权限。执行 `chmod +x`（见 § 3.3），或改装 `.deb` |
+| `bash: ./litearm-vr-studio-0.4.1-linux-amd64: Permission denied` | 单文件版没有执行权限。执行 `chmod +x`（见 § 3.3），或改装 `.deb` |
 | `cannot execute binary file: Exec format error` | 文件只支持 x86-64，或下载被代理截断。重新下载并校验 |
 | `version 'GLIBC_2.35' not found` | 系统低于 Ubuntu 22.04 / Debian 12，请从源码构建 |
 | `apt install` 报 `libc6 (>= 2.35)` 无法满足 | 原因同上，由 apt 在安装前报出，请从源码构建 |

@@ -34,25 +34,26 @@ The standalone Linux file deliberately has **no extension**, which has two conse
 
 ### 2.1 Download and verify
 
-Run these commands in your download directory. This example uses release 0.3.0; change
-`version` for a newer release.
+Run these commands in your download directory. This example uses release 0.4.1; check the
+[releases page](https://github.com/nexform-tech/litearm-vr-studio/releases) for the newest
+version and change `version` to it.
 
 ```bash
 mkdir -p ~/Downloads
 cd ~/Downloads
-version=0.3.0
+version=0.4.1
 base="https://github.com/nexform-tech/litearm-vr-studio/releases/download/v${version}"
 curl -LO "$base/litearm-vr-studio_${version}_amd64.deb"
 curl -LO "$base/litearm-vr-studio_${version}_amd64.deb.sha256"
 sha256sum -c "litearm-vr-studio_${version}_amd64.deb.sha256"
-# litearm-vr-studio_0.3.0_amd64.deb: OK
+# litearm-vr-studio_0.4.1_amd64.deb: OK
 ```
 
 ### 2.2 Install
 
 ```bash
 cd ~/Downloads
-sudo apt install ./litearm-vr-studio_0.3.0_amd64.deb
+sudo apt install ./litearm-vr-studio_0.4.1_amd64.deb
 ```
 
 Use `apt install ./file.deb` rather than `dpkg -i`: apt resolves the dependencies, and it
@@ -77,12 +78,14 @@ litearm-vr-studio --fake     # offline: a complete session with no hardware
 The program prints the address it listens on, `http://127.0.0.1:49321/` by default, and
 opens a window. If that port is taken it picks the next free one, prints it, and **the
 printed address is the one to use**. The window is the whole interface, and it belongs to
-the program: **closing it quits the program**, which de-energises the arm and releases the
-serial port. Reloading the page does not quit — only closing the window does.
+the program: **closing it quits the program**; the bridge it started is stopped as well
+(unless `--keep-bridge` is set). Reloading the page does not quit — only closing the window
+does.
 
 Starting `litearm-vr-studio` again while an instance is already running **raises that
 instance's window** instead of starting a second program. This matters: a second program
-cannot reach the arm, because the first one holds the serial port. Options that ask for a
+cannot drive the same arm, because the first one holds the serial session (or the bridge
+that owns it). Options that ask for a
 specific session — `--port`, `--fake`, `--can-channel`, `--ui-dir` and the other session
 flags — start a separate instance instead, since reusing the running one would silently
 discard them. A running instance of a *different* version is not reused either, so after a
@@ -121,7 +124,7 @@ Run these commands in the directory where you want to keep the program.
 ```bash
 mkdir -p ~/Applications
 cd ~/Applications
-version=0.3.0
+version=0.4.1
 base="https://github.com/nexform-tech/litearm-vr-studio/releases/download/v${version}"
 curl -LO "$base/litearm-vr-studio-${version}-linux-amd64"
 curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
@@ -131,8 +134,8 @@ curl -LO "$base/litearm-vr-studio-${version}-linux-amd64.sha256"
 
 ```bash
 cd ~/Applications
-sha256sum -c litearm-vr-studio-0.3.0-linux-amd64.sha256
-# litearm-vr-studio-0.3.0-linux-amd64: OK
+sha256sum -c litearm-vr-studio-0.4.1-linux-amd64.sha256
+# litearm-vr-studio-0.4.1-linux-amd64: OK
 ```
 
 The `.sha256` file names the executable, so `sha256sum -c` only works while both files
@@ -143,8 +146,8 @@ as well.
 
 ```bash
 cd ~/Applications
-chmod +x litearm-vr-studio-0.3.0-linux-amd64
-./litearm-vr-studio-0.3.0-linux-amd64
+chmod +x litearm-vr-studio-0.4.1-linux-amd64
+./litearm-vr-studio-0.4.1-linux-amd64
 ```
 
 The program prints the address it listens on, `http://127.0.0.1:49321/` by default, and
@@ -177,7 +180,7 @@ Starting the program takes a few seconds, because of that unpack. That is expect
 | `--verbose` | Prints debug logging |
 
 The full list is in `litearm-vr-studio --help`, or
-`./litearm-vr-studio-0.3.0-linux-amd64 --help` for a standalone install.
+`./litearm-vr-studio-0.4.1-linux-amd64 --help` for a standalone install.
 
 ## 4. Install on Windows
 
@@ -196,7 +199,7 @@ To verify the download, run this in the directory holding the file and compare t
 value with the content of the `.sha256` file:
 
 ```powershell
-certutil -hashfile litearm-vr-studio-0.3.0-windows-amd64.exe SHA256
+certutil -hashfile litearm-vr-studio-0.4.1-windows-amd64.exe SHA256
 ```
 
 The executable is not code-signed, so Windows shows "Windows protected your PC" the
@@ -277,20 +280,38 @@ On Linux the structured log files go to `$XDG_STATE_HOME/litearm-vr-studio`
 moves them), and the gripper's measured calibration is
 `~/.litegrip/<channel>_calibration.json`.
 
-Removing the program does not remove any of them:
+The VR console also edits the **bridge's** settings. The bridge keeps them under
+`$XDG_CONFIG_HOME/litearm-vr-bridge/` (`~/.config/litearm-vr-bridge/` by default):
+
+| File | Holds |
+| :--- | :--- |
+| `overrides.json` | values saved from the console's **Link config** dialog — arm mount, teleop home pose, following, bridge service and safety; they override the deployment `EnvironmentFile` |
+| `arms.json` | the arm port and gripper port confirmed in the console's **Arm Mapping** card |
+
+A user-level bridge writes its logs to `$XDG_STATE_HOME/litearm-vr-bridge/logs`
+(`~/.local/state/litearm-vr-bridge/logs` by default); a system-level one writes to
+`/var/log/litearm-vr-bridge`.
+
+Removing the console does not remove any of them:
 
 ```bash
 sudo apt remove litearm-vr-studio                          # package install
-rm ~/Applications/litearm-vr-studio-0.3.0-linux-amd64     # standalone install
+rm ~/Applications/litearm-vr-studio-0.4.1-linux-amd64     # standalone install
 rm -rf ~/.config/litearm-vr-studio ~/.local/state/litearm-vr-studio
 rm ~/.litegrip/<channel>_calibration.json                 # measured gripper calibration
+```
+
+The bridge's files are separate; remove them only if you are also removing the bridge:
+
+```bash
+rm -rf ~/.config/litearm-vr-bridge ~/.local/state/litearm-vr-bridge
 ```
 
 ## 9. Troubleshooting
 
 | Symptom | Cause and fix |
 | :--- | :--- |
-| `bash: ./litearm-vr-studio-0.3.0-linux-amd64: Permission denied` | The standalone file is not executable. Run `chmod +x` on it (see § 3.3), or install the `.deb` |
+| `bash: ./litearm-vr-studio-0.4.1-linux-amd64: Permission denied` | The standalone file is not executable. Run `chmod +x` on it (see § 3.3), or install the `.deb` |
 | `cannot execute binary file: Exec format error` | The file is x86-64 only, or the download was truncated by a proxy. Re-download it and check the checksum |
 | `version 'GLIBC_2.35' not found` | The distribution is older than Ubuntu 22.04 / Debian 12. Build the program from source instead |
 | `apt install` refuses with `libc6 (>= 2.35)` | The same thing, reported by apt before anything is installed. Build from source |

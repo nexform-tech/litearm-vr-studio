@@ -263,6 +263,17 @@ def test_release_is_skipped_when_teleop_never_ran(bridge: FakeBridge) -> None:
         assert bridge.actions == []
     finally:
         vr.close()
+
+
+@pytest.mark.parametrize("age", [None, 60.0])
+def test_release_does_not_claim_success_without_fresh_state(age):
+    vr = VrSession()
+    vr._last_rx = None if age is None else time.monotonic() - age
+    result = vr.stop_teleop_and_upstream()
+    assert not result["ok"] and result["unreachable"]
+
+
+def test_bridge_offline_is_reported_and_actions_refuse() -> None:
     """桥不在：状态如实报 error（几秒内，不干等），动作直接拒。"""
     vr = VrSession(endpoint=f"tcp/127.0.0.1:{free_port()}")
     vr.start()

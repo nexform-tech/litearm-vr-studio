@@ -922,7 +922,7 @@ def _no_real_bridge_in_tests(monkeypatch):
             self.kwargs = kwargs
 
         #: `main()` 只在启动前就在跑的桥上看这个开关; 这个假件永远没起桥。
-        releases_teleop_on_exit = False
+        prepare_release = staticmethod(lambda: False)
 
         def start(self) -> bool:
             return False
@@ -1053,7 +1053,7 @@ class _RecordingBridge:
     """记录构造/起停的假件 —— 用来看 `main()` 走没走到接管那条路。"""
 
     #: 默认表示"本次没有可复用的桥"; 要看退出收尾那条路的用例覆盖它。
-    releases_teleop_on_exit = False
+    prepare_release = staticmethod(lambda: False)
 
     def __init__(self) -> None:
         self.events: dict = {}
@@ -1176,18 +1176,18 @@ def test_main_asks_the_exit_path_to_release_a_reused_bridges_teleop(
         monkeypatch) -> None:
     """启动前就在跑的桥 (issue #38): 退出时要经 VR 通道停遥操释放串口.
 
-    停桥进程那条路 (`bridge.stop`) 只在本进程拉起过桥时才会动手; 复用路径把
+    停止单元之前，复用路径把
     "停遥操" 的开关交给 `serve` → `_teardown`, 那里 VR 通道还开着。
     """
     from litearm_studio_daemon import __main__ as cli
 
     class _ReusedBridge(_RecordingBridge):
-        releases_teleop_on_exit = True
+        prepare_release = staticmethod(lambda: True)
 
     captured = _main_with_stubs(monkeypatch, ["--no-open"], cli,
                                 bridge=_ReusedBridge())
 
-    assert captured["serve_kwargs"]["release_vr_teleop"] is True
+    assert captured["serve_kwargs"]["release_vr_teleop"]() is True
 
 
 def test_main_does_not_release_teleop_for_a_bridge_it_owns(monkeypatch) -> None:
@@ -1196,7 +1196,7 @@ def test_main_does_not_release_teleop_for_a_bridge_it_owns(monkeypatch) -> None:
     bridge = _RecordingBridge()
     captured = _main_with_stubs(monkeypatch, ["--no-open"], cli, bridge=bridge)
 
-    assert captured["serve_kwargs"]["release_vr_teleop"] is False
+    assert captured["serve_kwargs"]["release_vr_teleop"]() is False
 
 
 def test_teardown_releases_reused_teleop_before_closing_vr() -> None:

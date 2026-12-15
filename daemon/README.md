@@ -186,12 +186,27 @@ $ litearm-vr-studio-daemon
 `$XDG_STATE_HOME/litearm-vr-studio/bridge-owner-<端口>.json`，可用
 `LITEARM_STUDIO_STATE_DIR` 覆盖）写一份归属标记 —— 先记写标记的 daemon 的
 PID + 进程指纹，再记桥本身：命令式记 PID + 进程启动时间，systemd 记
-InvocationID + MainPID。下一次启动先核对标记：owner daemon 还活着就只复用、
-不接管；owner 已退出且桥的进程/单元身份对得上，才是上一次会话留下、本次接管的桥
-（`vr_conn.bridge.state` 报 `adopted`），退出时收掉；对不上就清掉标记，当成别人的桥。
-标记按端口分文件，所以改 `--bridge-port` 不会覆盖旧端口的记录。systemd 路径的就绪判据是单元自己的 `MainPID` 在监听
-端口，而不是"端口有人答"；端口被单元之外的进程占着时报 `port_occupied`，不启动单元
-（启动只会因 EADDRINUSE 反复崩溃重启），也不把那份桥说成自己的。
+InvocationID + MainPID（没有 InvocationID 时再加 MainPID 的进程指纹，防止 PID
+复用认错）。下一次启动先核对标记：owner daemon 还活着就只复用、不接管；owner 已退出
+且桥的进程/单元身份对得上，才是上一次会话留下、本次接管的桥（`vr_conn.bridge.state`
+报 `adopted`），退出时收掉；对不上就清掉标记，当成别人的桥。旧版标记如果没有可核对的
+进程指纹，不接管、也不拿停止权。
+
+标记按端口分文件，所以改 `--bridge-port` 不会覆盖旧端口的记录。"读标记 → 核对 →
+改写 owner"整段在按端口分的锁文件（`bridge-owner-<端口>.lock`）里做，并且**标记写成功
+之后才算接管**：两个 studio 同时启动时只有一个能接管，另一个随后看到的是活着的 owner。
+标记只由写它的 daemon 清除：退出时发现 owner 已被另一个 studio 接管就保留。
+
+退出时不能只凭"本进程拉起过"就去停桥：本次拉起单元时记在内存里的 InvocationID 也要
+对得上，归属标记也不能已经属于另一个活着的 studio；对不上、读不出或无法核对时既不停
+也不清标记，留给下一次会话按规则处理。
+
+systemd 路径的就绪判据是单元自己的 `MainPID` 在监听端口，而不是"端口有人答"；端口被
+单元之外的进程占着时报 `port_occupied`，不启动单元（启动只会因 EADDRINUSE 反复崩溃
+重启），也不把那份桥说成自己的。命令式路径复用已开的端口前先做一次最小 WebSocket
+握手，答不出协议（例如随便一个 TCP 监听者）同样报 `port_occupied`。`port_occupied` 时
+`start()` 返回不可用，启动路径保留机械臂串口 —— 端口上是谁还没确认，交出去可能让控制台
+和 VR 同时不可用。
 
 - 桥没装 / 起不来 / 超时未就绪：不让出串口，本进程按普通模式连接机械臂。
 - `--no-bridge`：完全不管桥（例如桥由 systemd 常驻）。

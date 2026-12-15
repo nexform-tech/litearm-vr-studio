@@ -9,10 +9,14 @@
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -106,6 +110,9 @@ def _manager(runner: _Runner, **kwargs) -> BridgeManager:
     # 单元自己就是那个监听者 (端口归属判据的默认假定)。
     kwargs.setdefault("process_listens", lambda pid, port: True)
     kwargs.setdefault("process_identity", lambda pid: f"test:{pid}")
+    # 命令式复用前会做 WebSocket 握手; 单测不真去连本机 8765 (那台机器上可能
+    # 真有一份桥在跑, 会让用例随环境漂)。需要真实握手的用例自己覆盖。
+    kwargs.setdefault("probe", lambda port: True)
     return BridgeManager(runner=runner, **kwargs)
 
 
@@ -250,6 +257,7 @@ def test_adopts_a_command_bridge_left_by_an_earlier_session(monkeypatch) -> None
         popen=lambda argv, **kwargs: (_ for _ in ()).throw(
             AssertionError("接管时不该再拉起第二份")),
         port_open=lambda port: True,
+        probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=_identity,
         process_listens=lambda pid, port: True,
@@ -264,6 +272,21 @@ def test_adopts_a_command_bridge_left_by_an_earlier_session(monkeypatch) -> None
     manager.stop()
     assert signalled and signalled[0][0] == 4242
     assert not manager.owner_file.exists()
+
+
+def test_adopted_command_bridge_with_a_non_websocket_port_keeps_the_serial() -> None:
+    """接管后端口上答的不是 WebSocket: 同样不交串口 (issue #30 review)."""
+    manager = BridgeManager(
+        command="some-bridge", runner=_Runner(loaded=False),
+        port_open=lambda port: True, probe=lambda port: False,
+        sleep=lambda seconds: None,
+        process_identity=lambda pid: f"test:{pid}",
+        process_listens=lambda pid, port: True)
+    _seed_owner(manager, mode="command", pid=4242, identity="test:4242",
+                command="some-bridge")
+
+    assert manager.start() is False
+    assert manager.status is not None and manager.status.state == "port_occupied"
 
 
 def test_does_not_adopt_a_bridge_owned_by_a_live_studio() -> None:
@@ -296,6 +319,197 @@ def test_owner_marker_records_the_writing_daemon() -> None:
     assert record["owner_pid"] == os.getpid()
     assert record["owner_identity"] == f"test:{os.getpid()}"
     manager.stop()
+
+
+def test_owner_is_live_checks_pid_and_identity(monkeypatch) -> None:
+    """直接覆盖 live-owner 判据：指纹匹配、指纹不匹配、没有指纹时回落到 PID。"""
+    manager = _manager(_Runner(loaded=False), command="some-bridge")
+    live = {"owner_pid": os.getpid(), "owner_identity": f"test:{os.getpid()}"}
+    assert manager._owner_is_live(live) is True
+    assert manager._owner_is_live({**live, "owner_identity": "test:dead"}) is False
+
+    # 旧标记没有 owner_identity：只能看 kill(pid, 0)。
+    monkeypatch.setattr(bridge_mod, "_pid_alive", lambda pid: True)
+    assert manager._owner_is_live({"owner_pid": os.getpid()}) is True
+    monkeypatch.setattr(bridge_mod, "_pid_alive", lambda pid: False)
+    assert manager._owner_is_live({"owner_pid": os.getpid()}) is False
+
+
+def test_exit_only_clears_its_own_marker() -> None:
+    """另一个 studio 接管后写下的标记，不能被本进程的退出路径删掉。"""
+    manager = _manager(_Runner(loaded=False), command="some-bridge")
+    _seed_owner(manager, mode="command", pid=4242, identity="test:4242",
+                owner_pid=9999, owner_identity="test:9999")
+
+    manager._clear_owner()
+    assert manager.owner_file.exists(), "不是本进程写的标记不能清"
+
+    manager._clear_owner(force=True)
+    assert not manager.owner_file.exists()
+
+
+def test_adoption_rewrites_the_owner_to_this_daemon() -> None:
+    """接管后把 owner 改成当前进程，第二个 studio 不会同时接管同一条桥。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+
+    assert manager.start() is True
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == os.getpid()
+    assert record["owner_identity"] == f"test:{os.getpid()}"
+    assert record["invocation_id"] == "inv-1"
+    manager.stop()
+
+
+def test_adoption_is_not_committed_when_the_marker_write_fails(monkeypatch) -> None:
+    """写标记失败不能算接管: 否则两个 studio 都会以为自己拥有同一条桥."""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+    before = manager.owner_file.read_text(encoding="utf-8")
+    monkeypatch.setattr(manager, "_write_owner", lambda record: False)
+
+    assert manager._adopt_left_over() is False
+    assert manager.started_by_us is False
+    assert manager.owner_file.read_text(encoding="utf-8") == before
+
+    # 落到"别人的桥"分支: 可以复用, 但没有停止权。
+    assert manager.start() is True
+    assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "reused"
+
+
+_RACE_SCRIPT = r"""
+import sys, time
+from pathlib import Path
+from litearm_studio_daemon.bridge import BridgeManager
+
+manager = BridgeManager(command="some-bridge", port=8765,
+                        state_dir=Path(sys.argv[1]))
+print("ADOPTED" if manager._adopt_left_over() else "SKIPPED", flush=True)
+time.sleep(float(sys.argv[2]))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file locking below is POSIX flock")
+def test_two_processes_cannot_adopt_the_same_marker(tmp_path: Path) -> None:
+    """两个进程同时读到同一份旧标记时, 只能有一个接管 (写成功才算)."""
+    state = tmp_path / "race-state"
+    manager = BridgeManager(command="some-bridge", port=8765, state_dir=state,
+                            runner=_Runner(loaded=False))
+    _seed_owner(manager, mode="command", pid=os.getpid(),
+                identity=bridge_mod._process_identity(os.getpid()),
+                command="some-bridge")
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "daemon" / "src")
+    procs = [
+        subprocess.Popen([sys.executable, "-c", _RACE_SCRIPT, str(state), "1.5"],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, env=env)
+        for _ in range(2)
+    ]
+    results = []
+    for proc in procs:
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, err
+        results.append(out.strip().splitlines()[-1])
+
+    assert sorted(results) == ["ADOPTED", "SKIPPED"], results
+
+
+def test_adopts_a_unit_marker_written_before_the_invocation_id_was_set() -> None:
+    """`systemctl start` 早于 InvocationID 落定的标记，用 MainPID + 进程指纹认领。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242,
+                main_pid_identity="test:4242")
+
+    assert manager.start() is True
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == os.getpid()
+    assert record["invocation_id"] == "inv-1"
+    manager.stop()
+
+
+def test_does_not_adopt_a_unit_marker_when_mainpid_moved() -> None:
+    """没有 InvocationID 时，MainPID 对不上就不是我们拉起的那份单元。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=5252)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242,
+                main_pid_identity="test:4242")
+
+    assert manager._adopt_left_over() is False
+    assert not manager.owner_file.exists()
+
+
+def test_does_not_adopt_a_recycled_main_pid_with_a_different_start_time() -> None:
+    """PID 会被复用: 没有 InvocationID 时必须比 MainPID 的进程启动指纹。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242,
+                main_pid_identity="test:a-previous-process")
+
+    assert manager._adopt_left_over() is False
+    assert manager.started_by_us is False
+    assert not manager.owner_file.exists(), "PID 复用的旧标记不能拿来接管"
+
+
+def test_does_not_adopt_a_legacy_marker_without_a_process_identity() -> None:
+    """旧版标记没有 MainPID 指纹: 无法确认是同一个进程, 不拿停止权。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id=None, main_pid=4242)
+
+    assert manager._adopt_left_over() is False
+    assert manager.started_by_us is False
+    assert not manager.owner_file.exists()
+
+
+def test_unit_owner_waits_for_the_invocation_id() -> None:
+    """写标记前重试，避免留下 invocation_id=None 的不可接管标记。"""
+    class _LateInvocation(_Runner):
+        def __init__(self) -> None:
+            super().__init__(loaded=True, active=True, invocation_id="", main_pid=4242)
+            self.show_count = 0
+
+        def __call__(self, argv, **kwargs):
+            if argv[2] == "show":
+                self.show_count += 1
+                if self.show_count >= 3:
+                    self.invocation_id = "inv-late"
+            return super().__call__(argv, **kwargs)
+
+    manager = _manager(_LateInvocation())
+    manager._record_unit_owner()
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["invocation_id"] == "inv-late"
+
+
+def test_ready_time_recording_keeps_the_original_invocation_id() -> None:
+    """就绪后的补记不能把启动期间被别处重启的新 InvocationID 记成自己的."""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner)
+    manager._record_unit_owner()  # `_start_unit` 之后的那一次
+
+    runner.invocation_id = "inv-2"  # 就绪前单元被别处重启
+    manager._record_unit_owner()   # 就绪后的补记
+
+    assert manager._own_record is not None
+    assert manager._own_record["invocation_id"] == "inv-1"
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["invocation_id"] == "inv-1"
+
+
+def test_adopted_unit_with_a_foreign_port_keeps_the_serial() -> None:
+    """接管到的桥端口被外人占着时，start() 返回不可用，启动路径保留串口。"""
+    runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
+    manager = _manager(runner, process_listens=lambda pid, port: False)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
+
+    assert manager.start() is False
+    assert manager.status is not None and manager.status.state == "port_occupied"
 
 
 def test_each_port_keeps_its_own_marker(tmp_path) -> None:
@@ -347,7 +561,7 @@ def test_zombie_pid_marker_is_treated_as_dead() -> None:
 
 
 def test_stop_does_not_stop_an_adopted_unit_restarted_elsewhere() -> None:
-    """接管后单元被别处 restart: InvocationID 变了, 退出时不能再按旧标记停它."""
+    """接管后单元被别处 restart: InvocationID 变了, 退出时不停止也不清标记."""
     runner = _Runner(loaded=True, active=True, invocation_id="inv-1", main_pid=4242)
     manager = _manager(runner)
     _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242)
@@ -358,7 +572,59 @@ def test_stop_does_not_stop_an_adopted_unit_restarted_elsewhere() -> None:
     runner.invocation_id = "inv-2"
     manager.stop()
     assert "stop" not in runner.verbs()
-    assert not manager.owner_file.exists(), "已不是我们的单元, 标记要清掉"
+    assert manager.owner_file.exists(), \
+        "核对不通过时连清理也跳过, 留给下一次会话按规则处理"
+
+
+def test_exit_after_another_studio_replaced_the_unit_leaves_it_alone() -> None:
+    """A 拉起单元 → 单元死掉 → B 拉起替代的一份并接管标记; A 退出不能停它."""
+    runner = _Runner(loaded=True, active=False)
+    manager = _manager(runner)
+    assert manager.start() is True, "A 先记下自己拉起的那一份 (inv-1)"
+
+    # 单元被 B 换成新的一份: InvocationID 变了, 标记也已改写成 B
+    runner.active = True
+    runner.invocation_id = "inv-b"
+    _seed_owner(manager, mode="systemd", invocation_id="inv-b", main_pid=4242,
+                owner_pid=9999, owner_identity="test:9999")
+
+    manager.stop()
+    assert "stop" not in runner.verbs(), "B 拉起的那一份不是 A 能停的"
+    record = json.loads(manager.owner_file.read_text(encoding="utf-8"))
+    assert record["owner_pid"] == 9999, "B 的标记必须保留"
+    assert record["invocation_id"] == "inv-b"
+
+
+def test_exit_skips_stop_when_the_invocation_changed_under_our_marker() -> None:
+    """标记还是自己的, 但单元已被别处替换 (新 InvocationID): 不停也不清标记."""
+    runner = _Runner(loaded=True, active=False)
+    manager = _manager(runner)
+    assert manager.start() is True
+
+    runner.invocation_id = "inv-2"  # 别处 restart, 没写标记
+    manager.stop()
+    assert "stop" not in runner.verbs()
+    assert manager.owner_file.exists()
+
+
+def test_exit_skips_stop_when_the_invocation_cannot_be_read() -> None:
+    """systemctl 读不出 InvocationID 时无法核对, 不能凭 `_started_by_us` 就 stop."""
+    class _BlindAtStop(_Runner):
+        blind = False
+
+        def __call__(self, argv, **kwargs):
+            if self.blind and argv[2] == "show":
+                raise OSError("用户总线没了")
+            return super().__call__(argv, **kwargs)
+
+    runner = _BlindAtStop(loaded=True, active=False)
+    manager = _manager(runner)
+    assert manager.start() is True
+
+    runner.blind = True
+    manager.stop()
+    assert "stop" not in runner.verbs()
+    assert manager.owner_file.exists()
 
 
 def test_wait_ready_does_not_trust_a_foreign_port_when_mainpid_is_unknown() -> None:
@@ -382,6 +648,7 @@ def test_does_not_adopt_a_pid_that_now_belongs_to_another_process(monkeypatch) -
         popen=lambda argv, **kwargs: (_ for _ in ()).throw(
             AssertionError("端口有人答, 不该再拉起一份")),
         port_open=lambda port: True,
+        probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=lambda pid: "test:new",
         process_listens=lambda pid, port: True,
@@ -406,7 +673,7 @@ def test_foreign_process_on_the_port_does_not_start_the_unit() -> None:
     manager = _manager(runner, port_open=lambda port: True,
                        process_listens=lambda pid, port: False)
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert "start" not in runner.verbs()
     assert manager.started_by_us is False
     assert manager.status is not None and manager.status.state == "port_occupied"
@@ -420,7 +687,7 @@ def test_unit_active_but_a_foreign_process_owns_the_port() -> None:
     runner = _Runner(loaded=True, active=True, main_pid=4242)
     manager = _manager(runner, process_listens=lambda pid, port: False)
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert manager.started_by_us is False
     assert manager.status is not None and manager.status.state == "port_occupied"
     assert "start" not in runner.verbs()
@@ -442,7 +709,7 @@ def test_start_reports_port_occupied_when_the_unit_never_owns_the_port() -> None
         sleep=lambda seconds: None, process_listens=lambda pid, port: False,
         process_identity=lambda pid: f"test:{pid}")
 
-    assert manager.start() is True
+    assert manager.start() is False
     assert manager.status is not None and manager.status.state == "port_occupied"
     assert "stop" in runner.verbs(), "没就绪的单元要收掉, 别让它继续崩溃重启"
     assert manager.started_by_us is False
@@ -480,6 +747,44 @@ class _Proc:
         self.alive = False
 
 
+@pytest.mark.parametrize("owns_port,handshake", [(False, True), (True, False)])
+def test_command_rejects_foreign_listener_after_spawn(monkeypatch, owns_port, handshake):
+    proc = _Proc()
+    ports = iter([False, True])
+    manager = _manager(
+        _Runner(loaded=False), command="some-bridge", popen=lambda *a, **kw: proc,
+        port_open=lambda port: next(ports), probe=lambda port: handshake,
+        process_listens=lambda pid, port: owns_port,
+    )
+    monkeypatch.setattr(bridge_mod.os, "getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr(bridge_mod.os, "killpg", lambda pid, sig: None, raising=False)
+    assert manager.start() is False
+    assert manager.status.state == "port_occupied"
+    assert not proc.alive
+    assert not manager.owner_file.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX flock")
+def test_failed_owner_lock_only_allows_reuse(monkeypatch):
+    import fcntl
+
+    def fail_lock(fd, operation):
+        raise OSError("lock unavailable")
+
+    manager = _manager(_Runner(loaded=False), command="some-bridge",
+                       port_open=lambda port: True)
+    marker = _seed_owner(manager, mode="command", pid=4242, identity="test:4242")
+    original = marker.read_bytes()
+    monkeypatch.setattr(fcntl, "flock", fail_lock)
+    assert manager.start() is True
+    assert manager.status.state == "reused"
+    assert not manager.started_by_us
+    assert manager._write_owner({"mode": "command"}) is False
+    manager._clear_owner(force=True)
+    manager.stop()
+    assert marker.read_bytes() == original
+
+
 def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
     started: list[list[str]] = []
     proc = _Proc()
@@ -500,6 +805,7 @@ def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
         runner=_Runner(loaded=False),
         popen=_popen,
         port_open=lambda port: port_up["value"],
+        process_listens=lambda pid, port: True, probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=lambda pid: f"test:{pid}",
     )
@@ -527,7 +833,8 @@ def test_does_not_start_a_second_command_bridge_when_one_is_listening() -> None:
         command="some-bridge", runner=_Runner(loaded=False),
         popen=lambda argv, **kwargs: (_ for _ in ()).throw(
             AssertionError("不该再拉起一份")),
-        port_open=lambda port: True, sleep=lambda seconds: None,
+        port_open=lambda port: True, probe=lambda port: True,
+        sleep=lambda seconds: None,
         process_identity=lambda pid: f"test:{pid}")
 
     assert manager.start() is True
@@ -544,6 +851,129 @@ def test_command_mode_failure_does_not_claim_ownership() -> None:
                             sleep=lambda seconds: None)
     assert manager.start() is False
     assert manager.started_by_us is False
+
+
+class _DummyTcpListener:
+    """一个只会 accept 的 TCP 监听者: 端口有人答, 但它不是 VR 桥."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket()
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self.port = self._sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return
+            conn.close()
+
+    def close(self) -> None:
+        self._sock.close()
+        self._thread.join(timeout=5)
+
+
+class _WsServer:
+    """最小 WebSocket 服务: 只完成握手, 给"复用真桥"的正例用."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket()
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(4)
+        self.port = self._sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(5)
+                request = b""
+                while b"\r\n\r\n" not in request:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    request += chunk
+                key = ""
+                for line in request.decode("iso-8859-1", "replace").split("\r\n"):
+                    name, sep, value = line.partition(":")
+                    if sep and name.strip().lower() == "sec-websocket-key":
+                        key = value.strip()
+                accept = base64.b64encode(hashlib.sha1(
+                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+                ).digest()).decode("ascii")
+                conn.sendall((
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("ascii"))
+
+    def close(self) -> None:
+        self._sock.close()
+        self._thread.join(timeout=5)
+
+
+def test_probe_websocket_accepts_a_real_handshake() -> None:
+    server = _WsServer()
+    try:
+        assert bridge_mod._probe_websocket(server.port) is True
+    finally:
+        server.close()
+
+
+def test_probe_websocket_rejects_a_dummy_tcp_listener() -> None:
+    listener = _DummyTcpListener()
+    try:
+        assert bridge_mod._probe_websocket(listener.port) is False
+    finally:
+        listener.close()
+
+
+def test_command_mode_does_not_reuse_a_dummy_tcp_listener() -> None:
+    """端口有人答但不是桥: 不交串口, 报 port_occupied (issue #30 review)."""
+    listener = _DummyTcpListener()
+    try:
+        manager = BridgeManager(
+            command="some-bridge", runner=_Runner(loaded=False),
+            popen=lambda argv, **kwargs: (_ for _ in ()).throw(
+                AssertionError("端口被外人占着, 不该再拉起一份")),
+            port=listener.port, sleep=lambda seconds: None,
+            process_identity=lambda pid: f"test:{pid}")
+
+        assert manager.start() is False
+        assert manager.started_by_us is False
+        assert manager.status is not None and manager.status.state == "port_occupied"
+    finally:
+        listener.close()
+
+
+def test_command_mode_reuses_a_port_that_speaks_websocket() -> None:
+    """握手成功才把端口当成已就绪的桥 (复用, 不接管、不停)."""
+    server = _WsServer()
+    try:
+        manager = BridgeManager(
+            command="some-bridge", runner=_Runner(loaded=False),
+            popen=lambda argv, **kwargs: (_ for _ in ()).throw(
+                AssertionError("端口上是桥, 不该再拉起一份")),
+            port=server.port, sleep=lambda seconds: None,
+            process_identity=lambda pid: f"test:{pid}")
+
+        assert manager.start() is True
+        assert manager.started_by_us is False
+        assert manager.status is not None and manager.status.state == "reused"
+    finally:
+        server.close()
 
 
 # ------------------------------------------------------------------ 就绪与超时
@@ -588,6 +1018,7 @@ def test_readiness_uses_the_configured_port() -> None:
         command="some-bridge", runner=_Runner(loaded=False), port=9123,
         popen=_popen,
         port_open=lambda port: seen.append(port) or (port == 9123 and port_up["value"]),
+        process_listens=lambda pid, port: True, probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=lambda pid: f"test:{pid}")
 

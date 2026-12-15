@@ -15,6 +15,15 @@ export const BRIDGE_LOG_COMMAND = 'journalctl --user -u litearm-vr-bridge -n 50 
 /** 受管进程（teleop / follow）自己的日志，桥那边按进程落盘。 */
 export const BRIDGE_LOG_DIR = '~/.local/state/litearm-vr-bridge/logs/'
 
+/** 查出谁占着端口：Linux 用 `ss`，macOS 用 `lsof`（仓库同时打包 macOS）。 */
+export function portOwnerCommand(port: number, platform?: string): string {
+  const host = platform ?? (typeof navigator === 'undefined' ? '' : navigator.platform)
+  if (/mac/i.test(host)) {
+    return `lsof -nP -iTCP:${port} -sTCP:LISTEN`
+  }
+  return `ss -ltnp 'sport = :${port}'`
+}
+
 export type BridgeHint = {
   /** `vr:link` 下的文案键（页面用 `t('link.' + messageKey)` 取）。 */
   messageKey: string
@@ -89,7 +98,7 @@ export function bridgeHintOf(status: VrBridgeStatus | null): BridgeHint | null {
       const port = status?.port ?? 8765
       return {
         messageKey: 'bridgeHintPortOccupied',
-        commands: [`ss -ltnp 'sport = :${port}'`],
+        commands: [portOwnerCommand(port)],
         port,
       }
     }

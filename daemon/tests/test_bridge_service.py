@@ -1208,3 +1208,50 @@ def test_unit_still_running_after_stop_keeps_marker():
     assert manager.start()
     manager.stop()
     assert manager.owner_file.exists()
+
+
+def test_reopen_retries_transient_unit_lookup():
+    class BusStarting(_Runner):
+        def __call__(self, argv, **kwargs):
+            if not self.calls:
+                self.calls.append(list(argv))
+                raise OSError("user bus temporarily unavailable")
+            return super().__call__(argv, **kwargs)
+
+    runner = BusStarting()
+    manager = _manager(runner)
+    assert manager.start()
+    assert runner.verbs().count("start") == 1
+    manager.stop()
+
+
+@pytest.mark.parametrize("foreign,timeout,expected", [
+    (False, False, "ready"),
+    (True, False, "port_occupied"),
+    (False, True, "start_failed"),
+])
+def test_reopen_during_stop_rechecks_listener(monkeypatch, foreign, timeout, expected):
+    if timeout:
+        monkeypatch.setattr(bridge_mod, "_SHUTDOWN_BUDGET_S", 0.0)
+
+    class Stopping(_Runner):
+        stopping = True
+
+        def __call__(self, argv, **kwargs):
+            result = super().__call__(argv, **kwargs)
+            if self.stopping and "ActiveState" in argv:
+                result.stdout = result.stdout.replace("ActiveState=active",
+                                                      "ActiveState=deactivating")
+            return result
+
+    runner = Stopping(active=True)
+
+    def finish_stop(_seconds):
+        runner.stopping = runner.active = False
+
+    manager = _manager(runner, sleep=finish_stop,
+                       port_open=lambda _: runner.active or foreign)
+    assert manager.start() is (expected == "ready")
+    assert runner.verbs().count("start") == int(expected == "ready")
+    assert manager.status.state == expected
+    manager.stop()

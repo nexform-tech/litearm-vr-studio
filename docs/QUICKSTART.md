@@ -88,9 +88,6 @@ litearm-vr-studio-daemon
 
 # Explicit port, custom HTTP port, no window
 litearm-vr-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
-
-# Bridge on another machine: point the daemon at its zenoh endpoint
-litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.139:7447
 ```
 
 The daemon prints the address it actually bound to (default `http://127.0.0.1:49321/`; if the port is busy it increments and prints the new one) and opens its own embedded application window. No browser needs to be installed. Closing that window quits the program.
@@ -113,7 +110,7 @@ The daemon prints the address it actually bound to (default `http://127.0.0.1:49
 
 ### Step 1 — Bridge
 
-You normally do not start the bridge by hand: the console starts the installed `litearm-vr-bridge` on launch and stops the one it started on exit (unless `--keep-bridge`). A bridge that is already running is reused and left alone. If the bridge is not installed here, or runs on another host, start it first. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447` by default.
+You normally do not start the bridge by hand: the console starts the installed `litearm-vr-bridge` on launch and stops the one it started on exit (unless `--keep-bridge`). A bridge that is already running is reused and left alone. The bridge must run on the **same machine** as the console; if it is not installed here, install it first (see INSTALL). `--vr-endpoint` is for development and debugging only. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447`.
 
 ### Step 2 — Start the console and check the link
 
@@ -157,7 +154,7 @@ This build ships only the VR console — the activation form is not part of it. 
 
 ### VR Link says the bridge is not connected
 
-- The console could not start the bridge (not installed, start failed, or the port is occupied), or the bridge is on another machine and the daemon still points at `tcp/127.0.0.1:7447`. Read the hint on the card — it names the failed step and the logs; if the bridge is remote, start the daemon with `--vr-endpoint tcp/<host>:<port>`.
+- The console could not start the bridge (not installed, start failed, or the port is occupied). Read the hint on the card — it names the failed step and the logs. The bridge must run on the same machine as the console; `--vr-endpoint` is for development and debugging only.
 - The bridge and the daemon must both speak zenoh on the same endpoint; a typo in the endpoint shows up here, not as a crash.
 
 ### Version mismatch banner in VR Link

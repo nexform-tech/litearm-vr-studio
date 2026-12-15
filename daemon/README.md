@@ -194,9 +194,9 @@ InvocationID + MainPID。下一次启动先核对标记：owner daemon 还活着
 （启动只会因 EADDRINUSE 反复崩溃重启），也不把那份桥说成自己的。
 
 - 桥没装 / 起不来 / 超时未就绪：不让出串口，本进程按普通模式连接机械臂。
-- `--no-bridge`：完全不管桥（systemd 常驻或桥在另一台机器上）。
+- `--no-bridge`：完全不管桥（例如桥由 systemd 常驻）。
 - 显式 `--port <真设备>`：本进程独占串口，与 VR 遥操互斥，不管理桥。
-- 远端 `--vr-endpoint`：桥不在本机，同样不管理本地桥，也不让出本地串口。
+- `--vr-endpoint`：仅供开发/调试。产品只支持桥与上位机同机；指向远端时本进程不管理本地桥、也不让出本地串口，这只是调试行为，不是支持的部署形态。
 - 命令式启动（`--bridge-cmd`）与自定义端口的单元，必须用 `--bridge-port` /
   `BRIDGE_PORT` 给出同一个端口，否则判活和等就绪会看错。
 
@@ -369,9 +369,9 @@ remote-api 插件的 router），而守护进程是 Python，`eclipse-zenoh` 一
 # 没有桥、没有头显、没有真机：VR 通道走假件，臂映射卡照样点得动
 litearm-vr-studio-daemon --fake
 
-# 有桥时：默认连本机 tcp/127.0.0.1:7447；桥在别的机器上就指过去
-# （远端端点 = 不管理本地桥，也不让出本地串口）
-litearm-vr-studio-daemon --vr-endpoint tcp/192.168.31.20:7447
+# 有桥时：默认连本机 tcp/127.0.0.1:7447
+# （产品只支持同机部署；--vr-endpoint 仅供开发/调试）
+litearm-vr-studio-daemon
 
 # 完全不要 VR 通道
 litearm-vr-studio-daemon --no-vr

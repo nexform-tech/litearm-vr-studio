@@ -22,6 +22,8 @@ Linux 单文件版刻意不带扩展名，因此：
 - 从 GitHub 下载后权限为 `0644`，**没有执行权限**，必须先执行 `chmod +x`，否则运行时提示 `Permission denied`；
 - 在文件管理器中双击，会提示「不受信任的应用程序启动器」，或把它当作文本打开。请按 § 3.3 在终端中运行。
 
+**VR 遥操要求桥与上位机同机。** 桥（`litearm-vr-bridge`）由单独的 `litearm-vr-bundle` 包发布，必须安装在运行 LiteArm VR Studio 的**同一台机器**上；不支持把桥部署到另一台主机。`--vr-endpoint` 仅供开发与调试。
+
 ## 2. 在 Ubuntu 或 Debian 上安装
 
 ### 2.1 下载并校验

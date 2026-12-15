@@ -36,12 +36,12 @@ The console is one local program (`litearm-vr-studio-daemon`) plus one embedded 
 
 | Piece | Where | Default |
 | :--- | :--- | :--- |
-| `litearm-vr-bridge` | The control machine; the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused and left alone | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
+| `litearm-vr-bridge` | The **same machine** as the console; the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused and left alone | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
 | Teleop + follow service | Started by the bridge's managed processes | — |
-| `litearm-vr-studio-daemon` | The control machine | zenoh endpoint `tcp/127.0.0.1:7447` |
+| `litearm-vr-studio-daemon` | The **same machine** as the bridge | zenoh endpoint `tcp/127.0.0.1:7447` |
 | Headset | Wi-Fi, pointing at the bridge | `ws://<control-host>:8765` |
 
-The daemon reaches the bridge at `tcp/127.0.0.1:7447` by default. If the bridge is elsewhere, start the daemon with `--vr-endpoint tcp/<host>:<port>` — the endpoint is machine configuration, not something the page asks the operator for.
+The daemon reaches the bridge at `tcp/127.0.0.1:7447`. The bridge must run on the **same machine** as the console: remote bridge deployment is not supported, and `--vr-endpoint` exists for development and debugging only. The endpoint is machine configuration, not something the page asks the operator for.
 
 ### 1.3 Install and run
 
@@ -150,8 +150,8 @@ Editing is disabled while the link is following frames: managed command lines ar
 
 ## 3. Operating procedure
 
-1. **Bridge.** The console starts the installed bridge itself; if the bridge is managed separately or on another machine, start it first. The headset connects to `ws://<control-host>:8765` and the console reports the bridge on the VR Link card.
-2. **Start the console.** It starts or attaches to the bridge and reads it over zenoh (`tcp/127.0.0.1:7447` by default; `--vr-endpoint` otherwise).
+1. **Bridge.** The console starts the installed bridge itself; if the bridge is managed separately, start it first. The headset connects to `ws://<control-host>:8765` and the console reports the bridge on the VR Link card.
+2. **Start the console.** It starts or attaches to the bridge and reads it over zenoh (`tcp/127.0.0.1:7447`; `--vr-endpoint` is for development and debugging only).
 3. **Check Arm Mapping.** Pick the port for each arm and the gripper and save to the bridge. Do this before starting teleoperation.
 4. **Check the VR Link card.** The headset hop shows a pose rate and the bridge hop a forward cost in ms (these two report live numbers rather than `connected`), the IK hop reads `connected`, the follow hop shows the follow service's state, and there is no version-mismatch or fault banner.
 5. **Press ▶ Start Teleop.** The console starts the managed upstream processes and begins forwarding; if it was holding the arm's serial port (bridge unavailable, or `--port`), it disables the arm and releases the port first.
@@ -175,7 +175,7 @@ Editing is disabled while the link is following frames: managed command lines ar
 
 | Symptom | Cause | What to do |
 | :--- | :--- | :--- |
-| VR Link says the bridge is not connected | The console could not start the bridge (not installed, start failed, or port occupied), or the daemon's endpoint is wrong | Read the hint on the card — it names the failed step and the logs; if the bridge is not on this machine, start the daemon with `--vr-endpoint` |
+| VR Link says the bridge is not connected | The console could not start the bridge (not installed, start failed, or port occupied) | Read the hint on the card — it names the failed step and the logs. The bridge must run on the same machine as the console; `--vr-endpoint` is for development and debugging only |
 | Headset shows `not connected` | Headset not joined to the bridge's address, or Wi-Fi dropped | Check the headset's bridge address (`ws://<control-host>:8765`) and the network |
 | Version mismatch banner | Bridge version differs from the one this page was written against | Update the bridge or the console so both match; until then treat empty fields as suspect rather than as zeros |
 | Start Teleop is greyed out | Bridge offline, no headset, or the console side is driving the arm | Read the card's banner: it names the blocking activity. Stop the console-side motion first |

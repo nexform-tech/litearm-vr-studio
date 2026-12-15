@@ -169,7 +169,10 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
             {t('link.bridgeHintTitle')}
           </div>
           <div className="mt-1 text-[0.71875rem] leading-relaxed text-warn">
-            {t(`link.${bridgeHint.messageKey}`, { endpoint: bridgeHint.endpoint ?? '' })}
+            {t(`link.${bridgeHint.messageKey}`, {
+              endpoint: bridgeHint.endpoint ?? '',
+              port: bridgeHint.port ?? '',
+            })}
           </div>
           {bridgeHint.commands.length > 0 ? (
             <div className="mt-1.5 space-y-0.5">

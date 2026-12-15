@@ -17,8 +17,19 @@ describe('bridgeHintOf', () => {
     expect(bridgeHintOf(status('start_failed'))?.messageKey).toBe('bridgeHintStartFailed')
     expect(bridgeHintOf(status('ready_timeout'))?.messageKey).toBe('bridgeHintReadyTimeout')
     expect(bridgeHintOf(status('ready'))?.messageKey).toBe('bridgeHintLost')
+    // 上一次会话拉起、这次接管的桥：同样是"本程序起过、现在连不上"
+    expect(bridgeHintOf(status('adopted'))?.messageKey).toBe('bridgeHintLost')
     // 复用别处已经在跑的桥：不能说成"本程序之前拉起过"
     expect(bridgeHintOf(status('reused'))?.messageKey).toBe('bridgeHintReused')
+  })
+
+  it('端口被单元之外的进程占用：不给"启动单元"那条只会继续崩溃循环的命令', () => {
+    const hint = bridgeHintOf(status('port_occupied', { port: 8765 }))
+    expect(hint?.messageKey).toBe('bridgeHintPortOccupied')
+    expect(hint?.port).toBe(8765)
+    // 只说清楚谁占着端口；不能再让操作员去 start 那个单元
+    expect(hint?.commands).toEqual(["ss -ltnp 'sport = :8765'"])
+    expect(hint?.commands.join(' ')).not.toContain('systemctl')
   })
 
   it('命令式启动：用配置的那条命令，不硬编码 systemd', () => {

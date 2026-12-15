@@ -747,6 +747,44 @@ class _Proc:
         self.alive = False
 
 
+@pytest.mark.parametrize("owns_port,handshake", [(False, True), (True, False)])
+def test_command_rejects_foreign_listener_after_spawn(monkeypatch, owns_port, handshake):
+    proc = _Proc()
+    ports = iter([False, True])
+    manager = _manager(
+        _Runner(loaded=False), command="some-bridge", popen=lambda *a, **kw: proc,
+        port_open=lambda port: next(ports), probe=lambda port: handshake,
+        process_listens=lambda pid, port: owns_port,
+    )
+    monkeypatch.setattr(bridge_mod.os, "getpgid", lambda pid: pid, raising=False)
+    monkeypatch.setattr(bridge_mod.os, "killpg", lambda pid, sig: None, raising=False)
+    assert manager.start() is False
+    assert manager.status.state == "port_occupied"
+    assert not proc.alive
+    assert not manager.owner_file.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX flock")
+def test_failed_owner_lock_only_allows_reuse(monkeypatch):
+    import fcntl
+
+    def fail_lock(fd, operation):
+        raise OSError("lock unavailable")
+
+    manager = _manager(_Runner(loaded=False), command="some-bridge",
+                       port_open=lambda port: True)
+    marker = _seed_owner(manager, mode="command", pid=4242, identity="test:4242")
+    original = marker.read_bytes()
+    monkeypatch.setattr(fcntl, "flock", fail_lock)
+    assert manager.start() is True
+    assert manager.status.state == "reused"
+    assert not manager.started_by_us
+    assert manager._write_owner({"mode": "command"}) is False
+    manager._clear_owner(force=True)
+    manager.stop()
+    assert marker.read_bytes() == original
+
+
 def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
     started: list[list[str]] = []
     proc = _Proc()
@@ -767,6 +805,7 @@ def test_command_mode_starts_a_process_and_stops_its_group(monkeypatch) -> None:
         runner=_Runner(loaded=False),
         popen=_popen,
         port_open=lambda port: port_up["value"],
+        process_listens=lambda pid, port: True, probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=lambda pid: f"test:{pid}",
     )
@@ -979,6 +1018,7 @@ def test_readiness_uses_the_configured_port() -> None:
         command="some-bridge", runner=_Runner(loaded=False), port=9123,
         popen=_popen,
         port_open=lambda port: seen.append(port) or (port == 9123 and port_up["value"]),
+        process_listens=lambda pid, port: True, probe=lambda port: True,
         sleep=lambda seconds: None,
         process_identity=lambda pid: f"test:{pid}")
 

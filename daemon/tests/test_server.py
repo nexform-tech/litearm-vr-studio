@@ -22,6 +22,7 @@ from litearm_studio_daemon.server import (
     _Client,
     _is_energy_down_frame,
     _is_loopback,
+    _teardown,
     create_app,
     origin_allowed,
     pick_free_http_port,
@@ -920,6 +921,9 @@ def _no_real_bridge_in_tests(monkeypatch):
         def __init__(self, **kwargs):
             self.kwargs = kwargs
 
+        #: `main()` 只在启动前就在跑的桥上看这个开关; 这个假件永远没起桥。
+        prepare_release = staticmethod(lambda: False)
+
         def start(self) -> bool:
             return False
 
@@ -1048,6 +1052,9 @@ def test_main_probes_for_this_build_on_the_ports_the_picker_would_use(monkeypatc
 class _RecordingBridge:
     """记录构造/起停的假件 —— 用来看 `main()` 走没走到接管那条路。"""
 
+    #: 默认表示"本次没有可复用的桥"; 要看退出收尾那条路的用例覆盖它。
+    prepare_release = staticmethod(lambda: False)
+
     def __init__(self) -> None:
         self.events: dict = {}
         self.instance: "_RecordingBridge | None" = None
@@ -1080,6 +1087,7 @@ def _main_with_stubs(monkeypatch, argv, cli, *, bridge=None):
 
     async def _serve(*args, **kwargs):
         captured["serve"] = True
+        captured["serve_kwargs"] = kwargs
 
     monkeypatch.setattr(cli, "find_running", lambda *a, **k: None)
     monkeypatch.setattr(cli, "Session", _Session)
@@ -1162,6 +1170,69 @@ def test_main_keeps_the_arm_when_the_bridge_is_unavailable(monkeypatch, caplog) 
     assert bridge.events["start"] is True
     assert captured["session"]["port"] is None
     assert "按普通模式连接机械臂" in caplog.text
+
+
+def test_main_asks_the_exit_path_to_release_a_reused_bridges_teleop(
+        monkeypatch) -> None:
+    """启动前就在跑的桥 (issue #38): 退出时要经 VR 通道停遥操释放串口.
+
+    停止单元之前，复用路径把
+    "停遥操" 的开关交给 `serve` → `_teardown`, 那里 VR 通道还开着。
+    """
+    from litearm_studio_daemon import __main__ as cli
+
+    class _ReusedBridge(_RecordingBridge):
+        prepare_release = staticmethod(lambda: True)
+
+    captured = _main_with_stubs(monkeypatch, ["--no-open"], cli,
+                                bridge=_ReusedBridge())
+
+    assert captured["serve_kwargs"]["release_vr_teleop"]() is True
+
+
+def test_main_does_not_release_teleop_for_a_bridge_it_owns(monkeypatch) -> None:
+    from litearm_studio_daemon import __main__ as cli
+
+    bridge = _RecordingBridge()
+    captured = _main_with_stubs(monkeypatch, ["--no-open"], cli, bridge=bridge)
+
+    assert captured["serve_kwargs"]["release_vr_teleop"]() is False
+
+
+def test_teardown_releases_reused_teleop_before_closing_vr() -> None:
+    """收尾顺序: 先让桥停遥操 (VR 通道还开着), 再断通道、关会话."""
+    calls: list[str] = []
+
+    class _Vr:
+        def stop_teleop_and_upstream(self):
+            calls.append("release")
+            return {"ok": True, "teleop_ok": True, "unreachable": False,
+                    "stopped": ["teleop", "follow_server"], "failed": {}}
+
+        def close(self) -> None:
+            calls.append("vr.close")
+
+    class _Session:
+        def close(self) -> None:
+            calls.append("session.close")
+
+    _teardown(None, _Session(), _Vr(), release_teleop=True)
+    assert calls == ["release", "vr.close", "session.close"]
+
+
+def test_teardown_leaves_teleop_alone_without_the_flag() -> None:
+    calls: list[str] = []
+
+    class _Vr:
+        def close(self) -> None:
+            calls.append("vr.close")
+
+    class _Session:
+        def close(self) -> None:
+            calls.append("session.close")
+
+    _teardown(None, _Session(), _Vr())
+    assert calls == ["vr.close", "session.close"]
 
 
 def test_main_passes_the_configured_bridge_port(monkeypatch) -> None:

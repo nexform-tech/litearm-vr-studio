@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
 from ..errors import UnknownCommandError
-from .session import ACTIONS
+from .session import ACTIONS, RELEASE_TIMEOUT_S
 
 __all__ = ["FakeVrSession", "FAKE_ARMS", "FAKE_PORTS", "FAKE_VERSION"]
 
@@ -228,6 +228,12 @@ class FakeVrSession:
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=timeout_s)
+
+    def stop_teleop_and_upstream(self, *,
+                                 timeout_s: float = RELEASE_TIMEOUT_S) -> dict:
+        """假件没有桥进程要收尾；接口与真件同形，方便收尾路径统一调用。"""
+        return {"ok": True, "unreachable": False, "teleop_ok": True,
+                "stopped": [], "failed": {}, "error": None, "skipped": True}
 
     def _run(self) -> None:
         while not self._closing:

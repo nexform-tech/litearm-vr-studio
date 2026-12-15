@@ -132,11 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ── VR 桥的生命周期 (issue #11) ─────────────────────────────────────────
     p.add_argument("--no-bridge", action="store_true",
-                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时"
-                        "只停本次自己拉起的那一份; 已在运行的桥不归本程序管)")
+                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时停掉"
+                        "已核实的本地单元，包括开机自启的桥；其他会话仍在使用时保留)")
     p.add_argument("--keep-bridge", action="store_true",
-                   help="退出时保留 VR 桥 (等价环境变量 LITEARM_KEEP_BRIDGE=1;"
-                        " 头显脱离界面继续遥操时用)")
+                   help="退出时保留 VR 桥与正在跑的遥操 (等价环境变量 "
+                        "LITEARM_KEEP_BRIDGE=1; 头显脱离界面继续遥操时用)")
     p.add_argument("--bridge-cmd", default=os.environ.get("LITEARM_VR_BRIDGE_CMD"),
                    metavar="CMD",
                    help="用这条命令启动桥 (默认走 systemd 用户级单元 litearm-vr-bridge;"
@@ -408,7 +408,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     reused = _reuse_the_running_instance(args, defaults)
     if reused is not None:
         return reused
-    # VR 桥的生命周期 (issue #11): 启动时拉起, 退出时只收自己拉起的那一份。
+    # VR 桥的生命周期 (issue #11): 启动时拉起, 退出时核对本地单元和其他会话。
     # ⚠ 这一步排在 `_reuse_the_running_instance` **之后**: 复用已有实例时桥归那个
     # 实例管, 第二个进程不该再起一份或停掉它。
     bridge = _build_bridge_manager(args)
@@ -439,11 +439,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                           activation_url=args.activation_url)
         gripper = build_gripper_session(args)
         vr_session = build_vr_session(args)
+        # 传递退出时的核对函数。没有 VR 通道也会在 finally 里停止已验证的本地单元。
+        release_vr_teleop = bridge.prepare_release if bridge is not None else None
         asyncio.run(serve(session, gripper=gripper, vr=vr_session, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
                           allow_origins=args.allow_origin,
-                          bridge_status=_bridge_status(args, bridge)))
+                          bridge_status=_bridge_status(args, bridge),
+                          release_vr_teleop=release_vr_teleop))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。
@@ -456,8 +459,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
-        # 先收桥再刷日志: "桥停了"这条记录要落进文件。只停本次自己拉起的
-        # (启动前已在跑的桥归 systemd / 现场管, 见 `bridge` 模块)。
+        # 先收桥再刷日志: "桥停了"这条记录要落进文件。复用的单元也在这里核对。
         if bridge is not None:
             bridge.stop()
         # 进程退出前把缓冲刷出去: 少了这一步, 最后几条 (往往是"为什么退出") 会丢。

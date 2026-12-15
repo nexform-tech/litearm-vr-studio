@@ -61,6 +61,8 @@ class FakeBridge:
         self.session = zenoh.open(config)
         #: 收动作的应答内容（默认照桥的成功回执形状）
         self.reply: dict = {"ok": True, "code": "estop_sent", "result": {}}
+        #: 按动作名覆盖应答（`teleop.stop` 可以拒绝而 `process.stop` 仍成功）
+        self.replies: dict[str, dict] = {}
         self.actions: list[dict] = []
         self.session.declare_queryable("litearm/v4/armA/vr_rpc", self._on_query)
         self.pubs = {
@@ -73,8 +75,10 @@ class FakeBridge:
         return f"tcp/127.0.0.1:{self.port}"
 
     def _on_query(self, query: Any) -> None:
-        self.actions.append(json.loads(bytes(query.payload)))
-        query.reply(query.key_expr, json.dumps(self.reply).encode("utf-8"))
+        action = json.loads(bytes(query.payload))
+        self.actions.append(action)
+        reply = self.replies.get(str(action.get("action")), self.reply)
+        query.reply(query.key_expr, json.dumps(reply).encode("utf-8"))
 
     def push(self, arm: str, snapshot: dict) -> None:
         self.pubs[arm].put(json.dumps(snapshot).encode("utf-8"))
@@ -163,6 +167,110 @@ def test_arm_manifest_actions_pass_params_through(bridge: FakeBridge) -> None:
         ]
     finally:
         vr.close()
+
+
+def test_release_stops_teleop_and_follow_but_leaves_the_status_aggregator(
+        bridge: FakeBridge) -> None:
+    """退出收尾 = 桥的 `ctl down` 顺序，但只收随遥操拉起的进程 (issue #38).
+
+    `status_aggregator` 随桥起、不随遥操；停掉它，下一次会话就看不到真机状态了。
+    """
+    vr = VrSession(endpoint=bridge.endpoint)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armA", {
+            "arm_id": "armA",
+            "processes": {"teleop": "running", "follow_server": "running"},
+            "processes_detail": {
+                "teleop": {"status": "running"},
+                "follow_server_armA": {"status": "running"},
+                "gripper_server_armA": {"status": "running"},
+                "status_aggregator": {"status": "running"},
+            },
+        })
+        assert wait_until(lambda: vr.status == "connected"), vr.conn_info()
+
+        result = vr.stop_teleop_and_upstream(timeout_s=5.0)
+
+        assert result["ok"] is True
+        assert result["teleop_ok"] is True
+        assert result["stopped"] == ["teleop", "follow_server_armA",
+                                     "gripper_server_armA"]
+        assert bridge.actions == [
+            {"action": "teleop.stop"},
+            {"action": "process.stop", "name": "teleop"},
+            {"action": "process.stop", "name": "follow_server_armA"},
+            {"action": "process.stop", "name": "gripper_server_armA"},
+        ], "status_aggregator 不能停；桥进程本身也不在这里停"
+    finally:
+        vr.close()
+
+
+def test_release_still_stops_the_upstream_when_teleop_stop_is_refused(
+        bridge: FakeBridge) -> None:
+    """桥拒绝 `teleop.stop` 时仍要收掉 follow —— 串口优先于一次 latch 的成败."""
+    bridge.replies["teleop.stop"] = {
+        "ok": False, "code": "teleop_stopped_failed",
+        "error": {"type": "UpstreamRefused", "message": "跟随服务不可达"},
+    }
+    vr = VrSession(endpoint=bridge.endpoint)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armA", {
+            "arm_id": "armA",
+            "processes_detail": {
+                "teleop": {"status": "running"},
+                "follow_server_armA": {"status": "running"},
+            },
+        })
+        assert wait_until(lambda: vr.status == "connected"), vr.conn_info()
+
+        result = vr.stop_teleop_and_upstream(timeout_s=5.0)
+
+        assert result["ok"] is True, "latch 失败不等于串口没释放"
+        assert result["teleop_ok"] is False
+        assert "跟随服务不可达" in (result["error"] or "")
+        assert result["stopped"] == ["teleop", "follow_server_armA"]
+        assert [a["action"] for a in bridge.actions] == [
+            "teleop.stop", "process.stop", "process.stop"]
+    finally:
+        vr.close()
+
+
+def test_release_is_skipped_when_teleop_never_ran(bridge: FakeBridge) -> None:
+    """桥开着但没人用过: 不发 `teleop.stop`/`process.stop`, 免得刷一串假失败."""
+    vr = VrSession(endpoint=bridge.endpoint)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armA", {
+            "arm_id": "armA",
+            "link": {"forward_enabled": False},
+            "processes_detail": {
+                "teleop": {"status": "stopped"},
+                "follow_server_armA": {"status": "stopped"},
+                "status_aggregator": {"status": "running"},
+            },
+        })
+        assert wait_until(lambda: vr.status == "connected"), vr.conn_info()
+
+        result = vr.stop_teleop_and_upstream(timeout_s=1.0)
+
+        assert result["skipped"] is True
+        assert result["ok"] is True
+        assert bridge.actions == []
+    finally:
+        vr.close()
+
+
+@pytest.mark.parametrize("age", [None, 60.0])
+def test_release_does_not_claim_success_without_fresh_state(age):
+    vr = VrSession()
+    vr._last_rx = None if age is None else time.monotonic() - age
+    result = vr.stop_teleop_and_upstream()
+    assert not result["ok"] and result["unreachable"]
 
 
 def test_bridge_offline_is_reported_and_actions_refuse() -> None:

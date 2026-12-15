@@ -27,7 +27,7 @@ Pico headset ──Wi-Fi──> litearm-vr-bridge :8765
 
 Two consequences worth remembering:
 
-- **The console is not in the motion path, but it manages the bridge.** Closing the console stops the bridge it started (unless `--keep-bridge`), which ends the link; a bridge that was already running before the console started is left alone. Use **Stop Teleop** or the physical emergency stop to stop deliberately.
+- **The console is not in the motion path, but it manages the bridge.** The last Studio session stops the verified local systemd bridge, including a boot-started unit, unless `--keep-bridge` is set. Studio starts it again on the next launch. Use **Stop Teleop** or the physical emergency stop to stop deliberately.
 - **The arm's serial port is exclusive.** When the bridge is available, the console does not open it at all — the bridge's follow service owns it from launch. If the console was holding the port itself (bridge unavailable, or `--port`), **Start Teleop** disables the arm and releases the port first; while VR holds it, the console refuses to reconnect, and it does not reopen the port by itself — the page sends its `connect` once, at load, so it stays disconnected until the page is reloaded or the WebSocket reconnects. The motor-load and port readings on this page come from the bridge, not from a serial session.
 
 The console is one local program (`litearm-vr-studio-daemon`) plus one embedded window. The daemon binds `127.0.0.1` only; the UI talks to it over loopback, and the daemon talks to the bridge over zenoh.
@@ -36,7 +36,7 @@ The console is one local program (`litearm-vr-studio-daemon`) plus one embedded 
 
 | Piece | Where | Default |
 | :--- | :--- | :--- |
-| `litearm-vr-bridge` | The **same machine** as the console; the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused and left alone | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
+| `litearm-vr-bridge` | The **same machine** as the console; the console starts it on launch. The last Studio session stops the verified local systemd bridge, including a boot-started unit, unless `--keep-bridge` is set. Studio starts it again on the next launch. | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
 | Teleop + follow service | Started by the bridge's managed processes | — |
 | `litearm-vr-studio-daemon` | The **same machine** as the bridge | zenoh endpoint `tcp/127.0.0.1:7447` |
 | Headset | Wi-Fi, pointing at the bridge | `ws://<control-host>:8765` |
@@ -55,7 +55,7 @@ Download the executable for your platform and verify it against the `.sha256` pu
 
 The `.deb` also installs a desktop entry and the udev rule that lets the logged-in user open the arm's serial port. The standalone Linux file needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+). [INSTALL.md](INSTALL.md) has the download commands, checksum verification, serial-port permissions and where settings live.
 
-The program is self-contained: no Python install and no browser — it opens its own embedded window. **Closing that window quits the program**, and stops the bridge it started (unless `--keep-bridge`); reloading the page does not quit. It prints the address it listens on, `http://127.0.0.1:49321/` by default; if that port is taken it picks the next free one and prints it.
+The program is self-contained: no Python install and no browser — it opens its own embedded window. **Closing that window quits the program**. The last Studio session stops the verified local systemd bridge, including a boot-started unit, unless `--keep-bridge` is set. Studio starts it again on the next launch. Reloading the page keeps the session open. It prints the address it listens on, `http://127.0.0.1:49321/` by default; if that port is taken it picks the next free one and prints it.
 
 > [!IMPORTANT]
 > **On Linux the current user must be allowed to open the serial port** (normally the `dialout` group), otherwise the console opens but cannot read the arm:
@@ -157,7 +157,7 @@ Editing is disabled while the link is following frames: managed command lines ar
 5. **Press ▶ Start Teleop.** The console starts the managed upstream processes and begins forwarding; if it was holding the arm's serial port (bridge unavailable, or `--port`), it disables the arm and releases the port first.
 6. **On the headset, press the grip** to anchor and start following; release to hold.
 7. **To stop:** **■ Stop Teleop** for a normal stop, **E-STOP** in an emergency. After a stop or a safe hold, press the grip again (release → press) to resume.
-8. **When finished,** stop teleoperation and close the window; closing it stops the bridge the console started (unless `--keep-bridge`). A bridge that was already running is left alone.
+8. **When finished,** stop teleoperation and close the window. The last Studio session stops the verified local systemd bridge, including a boot-started unit, unless `--keep-bridge` is set. Studio starts it again on the next launch.
 
 ---
 
@@ -167,7 +167,7 @@ Editing is disabled while the link is following frames: managed command lines ar
 
 1. Clear the working envelope before starting teleoperation, and keep the physical emergency stop within reach;
 2. **E-STOP** in the console sends a stop to the follow service and stops forwarding — it is not a substitute for cutting power in a critical situation;
-3. The console is not in the motion path, but it manages the bridge: closing the window stops the bridge it started (unless `--keep-bridge`), which ends teleoperation; use **Stop Teleop** first;
+3. The console is not in the motion path, but it manages the bridge. The last Studio session stops the verified local systemd bridge, including a boot-started unit, unless `--keep-bridge` is set. Studio starts it again on the next launch. Please use **Stop Teleop** first;
 4. Do not change arm mapping or link configuration while teleoperation is running;
 5. Do not let the console side and the VR side drive the arm at the same time; the **Both** ownership state means exactly that conflict.
 

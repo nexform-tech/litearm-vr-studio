@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { BRIDGE_LOG_COMMAND, BRIDGE_START_COMMAND, bridgeHintOf } from './bridgeHint'
+import {
+  BRIDGE_LOG_COMMAND,
+  BRIDGE_START_COMMAND,
+  bridgeHintOf,
+  portOwnerCommand,
+} from './bridgeHint'
 import type { VrBridgeStatus } from './vrTypes'
 
 function status(state: string, extra: Partial<VrBridgeStatus> = {}): VrBridgeStatus {
@@ -30,6 +35,13 @@ describe('bridgeHintOf', () => {
     // 只说清楚谁占着端口；不能再让操作员去 start 那个单元
     expect(hint?.commands).toEqual(["ss -ltnp 'sport = :8765'"])
     expect(hint?.commands.join(' ')).not.toContain('systemctl')
+  })
+
+  it('端口归属命令按平台选：Linux ss / macOS lsof', () => {
+    expect(portOwnerCommand(8765, 'Linux x86_64')).toBe("ss -ltnp 'sport = :8765'")
+    expect(portOwnerCommand(8765, 'MacIntel')).toBe(
+      'lsof -nP -iTCP:8765 -sTCP:LISTEN',
+    )
   })
 
   it('命令式启动：用配置的那条命令，不硬编码 systemd', () => {

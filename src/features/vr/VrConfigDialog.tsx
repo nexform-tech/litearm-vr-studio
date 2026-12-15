@@ -137,8 +137,16 @@ function VrConfigDialog({
           ) : null}
 
           {v.pendingRestart.length > 0 ? (
-            <div className="text-[0.75rem] leading-relaxed text-warn">
-              {t('config.pendingRestart', { keys: v.pendingRestart.join('、') })}
+            <div
+              data-testid="vr-config-pending-restart"
+              className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.75rem] leading-relaxed text-warn"
+            >
+              <div>{t('config.pendingRestart', { keys: v.pendingRestart.join('、') })}</div>
+              <div className="mt-1 font-mono text-[0.6875rem]">
+                {t('config.restartHint', {
+                  command: 'systemctl --user restart litearm-vr-bridge',
+                })}
+              </div>
             </div>
           ) : null}
         </div>

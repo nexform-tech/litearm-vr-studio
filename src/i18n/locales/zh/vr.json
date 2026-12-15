@@ -167,6 +167,7 @@
     "appliesOnSave": "保存后生效",
     "pendingThis": "已保存，重启桥接服务后生效；当前仍为原值。",
     "pendingRestart": "以下项已保存，需重启桥接服务后生效：{{keys}}",
+    "restartHint": "在桥所在主机上重启桥后生效：{{command}}",
     "livesAt": "覆盖项保存于 {{path}}",
     "boolHint": "左为「{{on}}」，右为「{{off}}」",
     "label": {
@@ -177,6 +178,7 @@
       "machine.upright": "正装",
       "machine.hand": "灵巧手",
       "machine.gripper": "夹爪",
+      "teleop.home_pose": "Home 位姿（弧度）",
       "machine.hand_remote": "灵巧手地址",
       "machine.gripper_remote": "夹爪地址",
       "machine.arms": "机械臂构型",
@@ -234,6 +236,7 @@
       "bridge": "桥接服务",
       "upstream": "上游进程",
       "safety": "安全",
+      "teleop": "遥操 home 位姿",
       "arms.A": "左臂",
       "arms.B": "右臂"
     }

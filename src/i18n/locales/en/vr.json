@@ -167,6 +167,7 @@
     "appliesOnSave": "applies on save",
     "pendingThis": "Saved; takes effect after the bridge restarts. The current value is unchanged.",
     "pendingRestart": "Saved, pending a bridge restart: {{keys}}",
+    "restartHint": "Restart the bridge on its host to apply: {{command}}",
     "livesAt": "Overrides are stored in {{path}}",
     "boolHint": "Left is {{on}}, right is {{off}}",
     "label": {
@@ -177,6 +178,7 @@
       "machine.upright": "Upright",
       "machine.hand": "Hand",
       "machine.gripper": "Gripper",
+      "teleop.home_pose": "Home pose (rad)",
       "machine.hand_remote": "Hand address",
       "machine.gripper_remote": "Gripper address",
       "machine.arms": "Arm configuration",
@@ -234,6 +236,7 @@
       "bridge": "Bridge service",
       "upstream": "Upstream processes",
       "safety": "Safety",
+      "teleop": "Teleop home",
       "arms.A": "Left arm",
       "arms.B": "Right arm"
     }

@@ -286,7 +286,7 @@ def test_stop_failure_is_tolerated() -> None:
 
     runner.stop_rc = 1
     manager.stop()  # 不抛: 退出路径上最不该做的事就是再掀一次桌子
-    assert runner.verbs()[-2:] == ["stop", "show"]
+    assert runner.verbs()[-1] == "stop"
     # 停失败就把标记留着: 下一次会话还能认出这份桥并再试一次。
     assert manager.owner_file.exists()
 

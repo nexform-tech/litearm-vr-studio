@@ -106,6 +106,9 @@ describe('mapBridgeSnapshot · 头显与转发指标', () => {
     expect(fields.framesForwarded).toBeGreaterThan(0)
     expect(fields.framesDropped).toBe(0)
     expect(fields.framesBlocked).toBe(0)
+
+    // 头显在线且桥收到过帧：帧龄才有一个可显示的数字
+    expect(fields.sinceFrameMs).toBe(Math.round(SNAP_FOLLOWING.headset!.last_frame_age_ms!))
   })
 
   it('头显未接入时给出可用的空态', () => {
@@ -116,7 +119,46 @@ describe('mapBridgeSnapshot · 头显与转发指标', () => {
     expect(fields.linkState).toBe('idle')
     expect(fields.bridgeOnline).toBe(true)
     expect(fields.teleopConnected).toBe(true)
-    expect(fields.sinceFrameMs).toBe(0)
+    // 桥从未收到过帧：last_frame_age_ms 是 null，不能被兜底成 0 ms
+    expect(fields.sinceFrameMs).toBeNull()
+  })
+})
+
+describe('mapBridgeSnapshot · 距上一帧', () => {
+  it('头显离线后桥报的年龄会一直涨：页面不把它当成帧龄', () => {
+    // 现场观测到 66,744,142 ms（约 18.5 h）：桥是常驻进程，关闭界面并不会让它停下。
+    // 这个原始值本身是对的（诊断用），但页面该显示"—"，否则看起来像失控的计数器。
+    const offline: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: {
+        ...SNAP_FOLLOWING.headset,
+        online: false,
+        last_frame_age_ms: 66_744_142,
+      },
+    }
+    expect(mapBridgeSnapshot(offline).sinceFrameMs).toBeNull()
+    // 原始年龄仍留在快照里，排障时还能读到
+    expect(offline.headset?.last_frame_age_ms).toBe(66_744_142)
+  })
+
+  it('头显在线但 last_frame_ts 缺失：同样没有可报的帧龄', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, last_frame_ts: null },
+    }
+    expect(mapBridgeSnapshot(snapshot).sinceFrameMs).toBeNull()
+  })
+
+  it('头显在线但年龄是 null：不是 0', () => {
+    const snapshot: VrBridgeSnapshot = {
+      ...SNAP_FOLLOWING,
+      headset: { ...SNAP_FOLLOWING.headset, last_frame_age_ms: null },
+    }
+    expect(mapBridgeSnapshot(snapshot).sinceFrameMs).toBeNull()
+  })
+
+  it('空态基线里帧龄也是 null，不是一个看起来像真值的 0', () => {
+    expect(emptyBridgeFields().sinceFrameMs).toBeNull()
   })
 })
 
@@ -134,7 +176,8 @@ describe('mapBridgeSnapshot · 安全状态', () => {
     expect(fields.grip).toBe(true) // 手还握着，但已经不算跟随
     expect(fields.warnMs).toBe(200)
     expect(fields.fallbackMs).toBe(500)
-    expect(fields.sinceFrameMs).toBeGreaterThan(fields.fallbackMs)
+    // 兜底时头显必然判离线：帧龄没有可报的值（原始年龄仍在快照里，但页面写"—"）
+    expect(fields.sinceFrameMs).toBeNull()
   })
 
   it('停止遥操后：转发关闭、需重新按 grip', () => {

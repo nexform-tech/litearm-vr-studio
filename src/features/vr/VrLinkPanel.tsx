@@ -81,9 +81,10 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
     },
     {
       k: t('link.statSinceFrame'),
-      // 桥还没收到过帧时它发 null，这里显示 "—" 而不是假的 0
-      v: vm.frames > 0 ? String(vm.sinceFrameMs) : '—',
-      u: vm.frames > 0 ? 'ms' : '',
+      // 头显离线时桥照样报一个不断增长的年龄（桥是常驻进程），那不是一个可用的
+      // "帧龄"；从未收到帧时它是 null。两种都显示 "—"，而不是假的 0 或失控的计数器。
+      v: vm.sinceFrameMs !== null ? String(vm.sinceFrameMs) : '—',
+      u: vm.sinceFrameMs !== null ? 'ms' : '',
       c: live ? 'var(--ink)' : 'var(--danger)',
     },
     { k: t('link.statFrames'), v: vm.framesForwarded.toLocaleString('en-US'), u: '', c: 'var(--ink)' },

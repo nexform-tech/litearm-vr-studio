@@ -11,7 +11,7 @@ date: "October 6, 2026"
 
 ## 1. Architecture & Requirements
 
-LiteArm VR Studio is a local Python program plus a browser UI. The program owns the USB serial link to the arm; the UI is served by that program and talks to it over a loopback WebSocket. There is no server and no IP address to configure.
+LiteArm VR Studio is a local Python program plus a browser UI. The program starts the VR bridge on launch and hands the arm to it: during teleoperation the bridge's follow service owns the USB serial link, and the program keeps the serial port only when the bridge is unavailable (or `--port` is set). The UI is served by that program and talks to it over a loopback WebSocket. There is no server and no IP address to configure.
 
 This build is the **VR teleoperation console**. Controller frames do not pass through it: the headset sends them to `litearm-vr-bridge`, the bridge hands them to the teleoperation service (metavr, IK), and that service drives the follow service and the arm. The console reads the whole chain from the bridge over zenoh and provides start / stop / e-stop and the bridge configuration.
 
@@ -21,17 +21,17 @@ browser window (React UI, served by the daemon)
    │  WS    → state push (down) / commands (up)
    ▼
 litearm-vr-studio-daemon  (Python, 127.0.0.1 only)
-   ├── USB CDC ──> STM32 (serial held for state; handed over during teleoperation)
-   └── zenoh ──> litearm-vr-bridge ◀── Wi-Fi ── Pico headset
-                     │  zenoh
-                     └──> metavr teleop (IK) ──> follow service ──> STM32 ──CAN──> motors
+   ├── zenoh ──> litearm-vr-bridge ◀── Wi-Fi ── Pico headset
+   │                  │  zenoh
+   │                  └──> metavr teleop (IK) ──> follow service ──> STM32 ──CAN──> motors
+   └── USB CDC ──> STM32 (fallback only: bridge unavailable or --port)
 ```
 
 ### Requirements
 
 - Control host: Linux or Windows with a free USB port; Python 3.10+
 - Arm controller powered on and connected over USB (USB CDC, VID:PID `1d50:606f`)
-- `litearm-vr-bridge` running on the control host (the console is a client of the bridge for the VR link)
+- `litearm-vr-bridge` installed on the control host — the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused
 - A Pico headset joined to the bridge at `ws://<control-host>:8765`
 - Node.js 20+ and pnpm only if you are building the UI yourself
 
@@ -111,14 +111,14 @@ The daemon prints the address it actually bound to (default `http://127.0.0.1:49
 > [!WARNING]
 > Clear the working envelope of people and obstacles, and keep the physical emergency stop within reach before starting teleoperation. The console's **E-STOP** sends a stop to the follow service; it does not cut power.
 
-### Step 1 — Start the bridge
+### Step 1 — Bridge
 
-Start `litearm-vr-bridge` on the control host. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447` by default.
+You normally do not start the bridge by hand: the console starts the installed `litearm-vr-bridge` on launch and stops the one it started on exit (unless `--keep-bridge`). A bridge that is already running is reused and left alone. If the bridge is not installed here, or runs on another host, start it first. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447` by default.
 
 ### Step 2 — Start the console and check the link
 
-1. Start the daemon (it opens its window for you).
-2. The right column shows **VR Link**; the data source line names the bridge. The headset hop should show a pose rate and the bridge hop a forward cost in ms; IK and follow read `connected`.
+1. Start the daemon (it opens its window for you and starts or attaches to the bridge).
+2. The right column shows **VR Link**; the data source line names the bridge. The headset hop should show a pose rate and the bridge hop a forward cost in ms; the IK hop reads `connected`, and the follow hop shows the follow service's state (`Following`, holding, a fault).
 3. No **Version mismatch** banner: the bridge version has to match the one this page is written against.
 
 ### Step 3 — Map the arms
@@ -127,13 +127,13 @@ In **Arm Mapping**, pick the serial port for each arm and the gripper, then pres
 
 ### Step 4 — Start teleoperation
 
-1. Press **▶ Start Teleop**. The console hands the arm's serial port to the bridge and starts the upstream processes.
+1. Press **▶ Start Teleop**. The console starts the managed upstream processes and begins forwarding. If this launch was holding the arm's serial port (bridge unavailable, or `--port`), it disables the arm and releases the port first.
 2. On the headset, **press the grip** to anchor and start following; release it to hold.
 3. Watch **VR Link**: the state becomes **Following**, and the statistics (pose rate, frames forwarded, dropped) move.
 
 ### Step 5 — Stop
 
-**■ Stop Teleop** for a normal stop, **E-STOP** in an emergency (it stops the follow service and stops forwarding). After a stop or a safe hold, release and press the grip again to resume. Closing the window does **not** stop a running teleoperation link.
+**■ Stop Teleop** for a normal stop (it stops forwarding and requests a hold), **E-STOP** in an emergency (it sends `stop` to the follow service and stops forwarding). After a stop or a safe hold, release and press the grip again to resume; the same applies after the headset recenters. Closing the window stops the bridge the console started (unless `--keep-bridge`), so stop teleoperation first; a bridge that was already running is left alone.
 
 ### Activation
 
@@ -157,7 +157,7 @@ This build ships only the VR console — the activation form is not part of it. 
 
 ### VR Link says the bridge is not connected
 
-- The bridge process is not running on the control host, or it is on another machine and the daemon still points at `tcp/127.0.0.1:7447`. Start the bridge, or start the daemon with `--vr-endpoint tcp/<host>:<port>`.
+- The console could not start the bridge (not installed, start failed, or the port is occupied), or the bridge is on another machine and the daemon still points at `tcp/127.0.0.1:7447`. Read the hint on the card — it names the failed step and the logs; if the bridge is remote, start the daemon with `--vr-endpoint tcp/<host>:<port>`.
 - The bridge and the daemon must both speak zenoh on the same endpoint; a typo in the endpoint shows up here, not as a crash.
 
 ### Version mismatch banner in VR Link
@@ -196,7 +196,7 @@ The daemon automatically picks the next free port and prints it; read the printe
 
 ### Closing the window quits the program
 
-That is deliberate: the window belongs to the program, so closing it ends the session — the arm is de-energised and the serial port is released. Reloading the page does **not** quit; only closing the window does.
+That is deliberate: the window belongs to the program, so closing it ends the session — and stops the bridge the console started (unless `--keep-bridge`). Reloading the page does **not** quit; only closing the window does.
 
 Start the program again and you get a clean session. If an instance is still running (an older version, or the icon was clicked twice), starting the program **raises that instance's window** instead of starting a second program.
 

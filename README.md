@@ -21,13 +21,15 @@ browser window (React UI)
    │  WS    → state push (down) / commands (up)
    ▼
 litearm-vr-studio-daemon  (Python, loopback only, `daemon/`)
-   ▼
-litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motors
+   ├── zenoh ──> litearm-vr-bridge ◀── Wi-Fi ── Pico headset
+   │                  │  zenoh
+   │                  └──> metavr teleop (IK) ──> follow service ──> STM32 ──CAN──> motors
+   └── USB CDC ──> STM32  (fallback only: bridge unavailable or `--port`)
 ```
 
-- **The VR link does not pass through the console.** Controller frames go headset → `litearm-vr-bridge` → teleop (IK) → follow service → arm. The daemon reads that chain from the bridge over zenoh (`--vr-endpoint`, default `tcp/127.0.0.1:7447`) and sends start / stop / e-stop and configuration back the same way. Closing the console therefore does not stop a running teleoperation link.
+- **The VR link does not pass through the console.** Controller frames go headset → `litearm-vr-bridge` → teleop (IK) → follow service → arm. The daemon reads that chain from the bridge over zenoh (`--vr-endpoint`, default `tcp/127.0.0.1:7447`) and sends start / stop / e-stop and configuration back the same way. Closing the console stops the bridge it started (unless `--keep-bridge`), which ends the link; a bridge that was already running before the console started is left alone.
 - **In VR teleoperation the arm belongs to the bridge's follow service.** When the bridge is available, the daemon deliberately **does not open** the USB CDC port (unless you pass `--port`); it reads state from and sends actions to `litearm-vr-bridge` over zenoh, leaving the serial port to the bridge so the two never fight over it. It starts the installed bridge (systemd user unit) on launch and waits for its WebSocket port (default 8765; `--bridge-port` / `BRIDGE_PORT`) to become ready. A bridge that was already running is reused without waiting (the VR channel reconnects on its own) and is left alone on exit — only the one **it started** is stopped. A bridge the console started in an earlier session is recognised as its own through an ownership marker (PID and process start time, or the systemd invocation ID and MainPID) and is stopped on exit too, unless `--keep-bridge` is set. If another process already holds the bridge port, the console reports `port_occupied`, does not start the unit (it would only crash-loop on `EADDRINUSE`), and leaves that bridge alone. If the bridge is not installed or never becomes ready, the console falls back to normal USB auto-discovery so it still works. `--no-bridge` opts out entirely; `--keep-bridge` / `LITEARM_KEEP_BRIDGE=1` leaves the bridge running so the headset can keep teleoperating.
-- **The daemon also owns the window.** It hosts the built assets and opens an **embedded window** (`pywebview`), so there is one process and no browser to install. **Closing the window ends the program** — the arm is de-energised and the serial port released. Reloading the page does not end it.
+- **The daemon also owns the window.** It hosts the built assets and opens an **embedded window** (`pywebview`), so there is one process and no browser to install. **Closing the window ends the program**; the bridge it started is stopped as well (unless `--keep-bridge`). Reloading the page does not end it.
 - **Loopback only.** Binding anything else is refused in code — exposing an interface that can drive an arm on a LAN is treated as an incident, not a setting.
 
 ---
@@ -41,7 +43,7 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motor
   - **VR Link**: pose rate, wireless latency (relative to the window minimum), frames forwarded, bridge forward cost, dropped/blocked counts, per-hop diagnostics, and alert banners for follow-server faults, safe hold, fallback disabled and bridge version mismatch;
   - **Motor Load**: per-motor load with session peaks and MOS/coil temperatures, left arm on top and right arm below;
   - **Arm Preview**: 3D view driven by the live joint angles, with axes / focus / top view.
-- **Link configuration** — the bridge's editable settings (machine and mounting, following, bridge service, upstream processes, per-arm ports), with source, writability and takes-effect-now / needs-restart per row; overrides live on the bridge and the dialog shows the file path.
+- **Link configuration** — the bridge's editable settings (machine and mounting, following, bridge service, safety), with source, writability and takes-effect-now / needs-restart per row; overrides live on the bridge and the dialog shows the file path.
 - **Internationalization** — English / 简体中文.
 
 ### Not in this build

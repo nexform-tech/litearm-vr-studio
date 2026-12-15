@@ -27,8 +27,8 @@ Pico headset ──Wi-Fi──> litearm-vr-bridge :8765
 
 Two consequences worth remembering:
 
-- **The console is not in the motion path.** Closing the console does not stop a running teleoperation link; use **Stop Teleop** or the physical emergency stop.
-- **The arm's serial port is exclusive.** **Start Teleop** disables the arm and hands the port to the follow service; while VR holds it, the console refuses to reconnect. **Stop Teleop** frees the port, but the console does not reopen it by itself — the page sends its `connect` once, at load, so it stays disconnected until the page is reloaded or the WebSocket reconnects. The motor-load and port readings on this page do not come from that serial session either: the bridge supplies them.
+- **The console is not in the motion path, but it manages the bridge.** Closing the console stops the bridge it started (unless `--keep-bridge`), which ends the link; a bridge that was already running before the console started is left alone. Use **Stop Teleop** or the physical emergency stop to stop deliberately.
+- **The arm's serial port is exclusive.** When the bridge is available, the console does not open it at all — the bridge's follow service owns it from launch. If the console was holding the port itself (bridge unavailable, or `--port`), **Start Teleop** disables the arm and releases the port first; while VR holds it, the console refuses to reconnect, and it does not reopen the port by itself — the page sends its `connect` once, at load, so it stays disconnected until the page is reloaded or the WebSocket reconnects. The motor-load and port readings on this page come from the bridge, not from a serial session.
 
 The console is one local program (`litearm-vr-studio-daemon`) plus one embedded window. The daemon binds `127.0.0.1` only; the UI talks to it over loopback, and the daemon talks to the bridge over zenoh.
 
@@ -36,7 +36,7 @@ The console is one local program (`litearm-vr-studio-daemon`) plus one embedded 
 
 | Piece | Where | Default |
 | :--- | :--- | :--- |
-| `litearm-vr-bridge` | The control machine | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
+| `litearm-vr-bridge` | The control machine; the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused and left alone | Headset ingress `ws://<control-host>:8765` (this port serves the headset only); the console reads its status over zenoh |
 | Teleop + follow service | Started by the bridge's managed processes | — |
 | `litearm-vr-studio-daemon` | The control machine | zenoh endpoint `tcp/127.0.0.1:7447` |
 | Headset | Wi-Fi, pointing at the bridge | `ws://<control-host>:8765` |
@@ -55,7 +55,7 @@ Download the executable for your platform and verify it against the `.sha256` pu
 
 The `.deb` also installs a desktop entry and the udev rule that lets the logged-in user open the arm's serial port. The standalone Linux file needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+). [INSTALL.md](INSTALL.md) has the download commands, checksum verification, serial-port permissions and where settings live.
 
-The program is self-contained: no Python install and no browser — it opens its own embedded window. **Closing that window quits the program** (the serial port is released); reloading the page does not quit. It prints the address it listens on, `http://127.0.0.1:49321/` by default; if that port is taken it picks the next free one and prints it.
+The program is self-contained: no Python install and no browser — it opens its own embedded window. **Closing that window quits the program**, and stops the bridge it started (unless `--keep-bridge`); reloading the page does not quit. It prints the address it listens on, `http://127.0.0.1:49321/` by default; if that port is taken it picks the next free one and prints it.
 
 > [!IMPORTANT]
 > **On Linux the current user must be allowed to open the serial port** (normally the `dialout` group), otherwise the console opens but cannot read the arm:
@@ -89,8 +89,8 @@ Tells the bridge which serial port belongs to which arm, and which CAN port hold
 | Control | What it does |
 | :--- | :--- |
 | **E-STOP** | Sends `stop` to the follow service and stops forwarding controller frames. The most-used control in an emergency. |
-| **▶ Start Teleop** | Hands the arm's serial port to the bridge, starts the managed upstream processes and begins forwarding. Disabled while the bridge is offline or no headset is connected. |
-| **■ Stop Teleop** | Stops forwarding and stops the follow service; the serial port is freed, but the console does not reopen it (see §1). |
+| **▶ Start Teleop** | Starts the managed upstream processes through the bridge and begins forwarding. If this launch was holding the arm's serial port (bridge unavailable, or `--port`), it disables the arm and releases the port first. Disabled while the bridge is offline or no headset is connected. |
+| **■ Stop Teleop** | Stops forwarding and requests a hold (latch) from the follow service; the follow service and the bridge keep the serial port. The console does not reopen it by itself (see §1). |
 | **In Control** | Who currently commands the arm: **VR headset**, **Console**, **Nobody**, or **Both** (a conflict — stop one side immediately). |
 
 The console side (studio → `litearm-server:7449`) and the VR side are **mutually exclusive**: the same motors cannot be commanded by two controllers. While the console side is executing a motion, following, dragging in zero gravity or running impedance, Start Teleop stays disabled and the card says which activity is blocking it.
@@ -108,15 +108,16 @@ The state of the whole chain, with one data source line naming the bridge:
 | Connected · Holding | Frames arriving, but the arm is holding its pose |
 | Safe Hold | No frames for longer than the fallback window; the bridge latched a hold |
 
-Statistics: pose rate (Hz), wireless latency (shown as the increase over the window's minimum — the headset clock is not comparable with the host, so this is not an absolute latency), time since last frame, frames forwarded, bridge forward cost, dropped and blocked counts.
+Statistics: pose rate (Hz), wireless latency (shown as the increase over the window's minimum — the headset clock is not comparable with the host, so this is not an absolute latency), time since last frame (`—` when the headset is offline), frames forwarded, bridge forward cost, dropped and blocked counts.
 
-Diagnostics list each hop in order — headset, bridge, IK, follow, arm. The headset hop shows its pose rate in Hz and the bridge hop its forward cost in ms (or `not connected` when that hop is down); the IK and follow hops show `connected` / `not connected`; the arm hop shows `Following` once the follow service is driving a real arm, `Simulated` or `Unknown` otherwise.
+Diagnostics list each hop in order — headset, bridge, IK, follow, arm. The headset hop shows its pose rate in Hz and the bridge hop its forward cost in ms (or `not connected` when that hop is down); the IK hop shows `connected` / `not connected`; the follow hop shows the follow service's own state (`Following`, holding, a fault) or `not connected`; the arm hop shows `Following` once the follow service is driving a real arm, `Simulated` or `Unknown` otherwise.
 
 Alert banners appear above the statistics when something is wrong:
 
 - **Follow server faults** — one line per faulted joint or flag (`J3: 5`, `FB_STALE`, …);
 - **Follow server error** — the follow service's own error message;
 - **Safe hold engaged** — with the frame gap that triggered it; following resumes only after a fresh grip press;
+- **Headset recentered** — the tracking frame changed; release and press the grip again to re-anchor and resume following;
 - **Fallback is off** — when the bridge runs with `FALLBACK_ENABLED=0`: no automatic hold at all;
 - **Version mismatch** — the bridge reports a version other than the one this page was written against; some fields may already be read wrongly. Bring one side up to date.
 
@@ -132,30 +133,31 @@ With a single arm, the preview renders the same URDF as the control page (studio
 
 ### 2.6 Link configuration
 
-The **Link config** button opens the bridge's editable settings, grouped into **Machine and mounting**, **Following**, **Bridge service**, **Upstream processes**, **Safety**, and per-arm sections (left / right):
+The **Link config** button opens the bridge's editable settings, grouped into **Machine and mounting**, **Following**, **Bridge service**, and **Safety**:
 
-- Machine: real arm vs simulation, driving hand, viewer, upright vs side mount, hand and gripper enable and addresses, single vs dual arm;
-- Following: link mode, control law, serial port, dry run;
-- Arms: device, gripper, host and port per arm;
-- Bridge: log level, log format, log file, record file location;
-- Upstream: managed processes on or off.
+- Machine and mounting: real arm vs simulation, single-arm mount direction (side or upright), viewer, hand enable, gripper enable;
+- Following: follow link (`stm32` or `sdk`), control law (`jf` / `js` / `j` / `mit`), serial port, CAN interface for `sdk` mode;
+- Bridge service: log level (applies immediately) and status push rate (needs a bridge restart);
+- Safety: fallback hold enabled, frame warning threshold, and fallback hold threshold.
 
-Each row says where its value comes from (`set here`, `config.toml`, `default`), whether it is writable, and whether it takes effect **now** or **needs restart**. Saved values are stored as overrides on the bridge; the dialog shows the file path. Read-only rows cannot be edited, and the bridge's own refusal (in its words) is shown instead of a generic error.
+Single vs dual arm and the per-arm ports are not in this dialog: dual-arm mount is a deployment setting in the bridge's environment file, and the arm ports live on the **Arm Mapping** card (§2.1). Read-only deployment values (bridge host/port, zenoh endpoints, upstream repositories) are not shown.
 
-Editing is disabled while teleoperation or the upstream processes are running: managed command lines are fixed at launch. Stop teleoperation first.
+Each row says where its value comes from (`set here`, `config.toml`, `default`), whether it is writable, and whether it takes effect **now** or **needs restart**. Saved values are stored as overrides on the bridge; the dialog shows the file path. The bridge's own refusal (in its words) is shown instead of a generic error.
+
+Editing is disabled while the link is following frames: managed command lines are fixed at launch. Stop teleoperation first.
 
 ---
 
 ## 3. Operating procedure
 
-1. **Start the bridge** on the control machine; the headset connects to `ws://<control-host>:8765` and the console reports the bridge on the VR Link card.
-2. **Start the console.** It connects to the bridge over zenoh (`tcp/127.0.0.1:7447` by default; `--vr-endpoint` otherwise).
+1. **Bridge.** The console starts the installed bridge itself; if the bridge is managed separately or on another machine, start it first. The headset connects to `ws://<control-host>:8765` and the console reports the bridge on the VR Link card.
+2. **Start the console.** It starts or attaches to the bridge and reads it over zenoh (`tcp/127.0.0.1:7447` by default; `--vr-endpoint` otherwise).
 3. **Check Arm Mapping.** Pick the port for each arm and the gripper and save to the bridge. Do this before starting teleoperation.
-4. **Check the VR Link card.** The headset hop shows a pose rate and the bridge hop a forward cost in ms (these two report live numbers rather than `connected`), IK and follow read `connected`, and there is no version-mismatch or fault banner.
-5. **Press ▶ Start Teleop.** The console hands the serial port to the bridge and starts the upstream processes.
+4. **Check the VR Link card.** The headset hop shows a pose rate and the bridge hop a forward cost in ms (these two report live numbers rather than `connected`), the IK hop reads `connected`, the follow hop shows the follow service's state, and there is no version-mismatch or fault banner.
+5. **Press ▶ Start Teleop.** The console starts the managed upstream processes and begins forwarding; if it was holding the arm's serial port (bridge unavailable, or `--port`), it disables the arm and releases the port first.
 6. **On the headset, press the grip** to anchor and start following; release to hold.
 7. **To stop:** **■ Stop Teleop** for a normal stop, **E-STOP** in an emergency. After a stop or a safe hold, press the grip again (release → press) to resume.
-8. **When finished,** stop teleoperation and close the window; the serial port is released and the arm is de-energised.
+8. **When finished,** stop teleoperation and close the window; closing it stops the bridge the console started (unless `--keep-bridge`). A bridge that was already running is left alone.
 
 ---
 
@@ -165,7 +167,7 @@ Editing is disabled while teleoperation or the upstream processes are running: m
 
 1. Clear the working envelope before starting teleoperation, and keep the physical emergency stop within reach;
 2. **E-STOP** in the console sends a stop to the follow service and stops forwarding — it is not a substitute for cutting power in a critical situation;
-3. The console is not in the motion path: closing the window does **not** stop a running teleoperation link;
+3. The console is not in the motion path, but it manages the bridge: closing the window stops the bridge it started (unless `--keep-bridge`), which ends teleoperation; use **Stop Teleop** first;
 4. Do not change arm mapping or link configuration while teleoperation is running;
 5. Do not let the console side and the VR side drive the arm at the same time; the **Both** ownership state means exactly that conflict.
 
@@ -173,11 +175,12 @@ Editing is disabled while teleoperation or the upstream processes are running: m
 
 | Symptom | Cause | What to do |
 | :--- | :--- | :--- |
-| VR Link says the bridge is not connected | Bridge not running, or the daemon's endpoint is wrong | Start `litearm-vr-bridge`; if it is not on this machine, start the daemon with `--vr-endpoint` |
+| VR Link says the bridge is not connected | The console could not start the bridge (not installed, start failed, or port occupied), or the daemon's endpoint is wrong | Read the hint on the card — it names the failed step and the logs; if the bridge is not on this machine, start the daemon with `--vr-endpoint` |
 | Headset shows `not connected` | Headset not joined to the bridge's address, or Wi-Fi dropped | Check the headset's bridge address (`ws://<control-host>:8765`) and the network |
 | Version mismatch banner | Bridge version differs from the one this page was written against | Update the bridge or the console so both match; until then treat empty fields as suspect rather than as zeros |
 | Start Teleop is greyed out | Bridge offline, no headset, or the console side is driving the arm | Read the card's banner: it names the blocking activity. Stop the console-side motion first |
 | Safe Hold keeps triggering | No frames within the fallback window | Check the headset link and Wi-Fi; press the grip again (release → press) to resume following |
+| Following does not resume after the headset recenters | The tracking frame changed | Release and press the grip again to re-anchor |
 | The arm does not move although Following shows | Follow service fault or the arm is not enabled | Read the fault banner; clear the fault on the follow side, then press the grip again |
 | "This arm is not activated" when starting | The firmware refuses to enable an unlicensed arm | Activate the arm with the full-featured LiteArm Studio build or through your supplier; this console cannot submit the form |
 | Arm mapping keeps reverting | A value was edited while teleoperation was running | Stop teleoperation, edit, then save again |

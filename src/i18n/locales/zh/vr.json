@@ -171,6 +171,7 @@
     "boolHint": "左为「{{on}}」，右为「{{off}}」",
     "label": {
       "machine.real": "真机模式",
+      "machine.mount": "机械臂构型",
       "machine.side": "驱动手柄",
       "machine.viewer": "视图窗口",
       "machine.upright": "正装",

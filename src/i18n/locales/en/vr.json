@@ -171,6 +171,7 @@
     "boolHint": "Left is {{on}}, right is {{off}}",
     "label": {
       "machine.real": "Real arm",
+      "machine.mount": "Arm mount",
       "machine.side": "Driving hand",
       "machine.viewer": "Viewer",
       "machine.upright": "Upright",

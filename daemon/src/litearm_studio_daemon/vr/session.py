@@ -58,6 +58,20 @@ SNAPSHOT_STALE_S = 3.0
 #: "动作其实成功了、这边报超时"。
 RPC_TIMEOUT_S = 22.0
 
+#: 退出收尾（`:meth:`VrSession.stop_teleop_and_upstream`）的总预算。与桥的
+#: `--ctl down` 同一量级：一次 latch + 逐个 `process.stop`，现场正常几百毫秒；
+#: 桥卡住时也别把关窗口拖成几十秒。
+RELEASE_TIMEOUT_S = 12.0
+
+#: 收尾里单条动作的上限。`teleop.stop` 要等 latch（每臂最多 1.5s），
+#: `process.stop` 要等受管进程自己退出（桥那边最多 5s）。
+_RELEASE_ACTION_TIMEOUT_S = 5.0
+
+#: 退出时要收掉的**随遥操拉起**的受管进程。`status_aggregator` 不在此列：它随桥
+#: 起、不随遥操，停掉它会让下一次会话少了真机状态，而它与机械臂串口无关。
+_RELEASE_PROCESS_PREFIXES = ("follow_server", "gripper_server")
+_RELEASE_PROCESS_NAMES = ("teleop",)
+
 #: 会话打开失败时的告警节流（每 30s 记一条，别把日志刷爆）。
 _REOPEN_LOG_S = 30.0
 
@@ -230,8 +244,115 @@ class VrSession:
             except ValueError:
                 pass
 
+    # ------------------------------------------------------------------ 退出收尾
+    def stop_teleop_and_upstream(self, *,
+                                 timeout_s: float = RELEASE_TIMEOUT_S) -> dict:
+        """停止遥操并收掉随它拉起的上游进程，把机械臂串口放出来。
+
+        顺序与桥自己的 `--ctl down` 一致：`teleop.stop`（先关转发再 latch）→
+        逐个 `process.stop`（teleop、各臂的 follow、夹爪服务）。区别是**不停桥
+        进程本身** —— 开机自启的桥归 systemd / 现场管（issue #21），这里只结束它
+        里面的遥操链路（issue #38）。
+
+        返回的 ``ok`` 只回答"随遥操拉起的进程是不是都收掉了"（串口因此释放）；
+        桥拒绝 `teleop.stop` 时 ``teleop_ok`` 为 false，但下面仍会尝试收进程 ——
+        把串口放出来比让一次 latch 成功更重要。桥完全不可达时 ``unreachable`` 为
+        true，调用方应如实记下"这次没能释放串口"。快照里遥操根本没在跑时直接返回
+        ``skipped``，不向桥发明知其不可达的动作。
+        """
+        if not self._teleop_active():
+            return {"ok": True, "unreachable": False, "teleop_ok": True,
+                    "stopped": [], "failed": {}, "error": None, "skipped": True}
+        deadline = time.monotonic() + max(timeout_s, 0.5)
+        stopped: list[str] = []
+        failed: dict[str, str] = {}
+        try:
+            receipt = self._query("teleop.stop", {},
+                                  timeout_s=_release_budget(deadline))
+        except VrBridgeUnreachableError as exc:
+            return {"ok": False, "unreachable": True, "teleop_ok": False,
+                    "stopped": stopped, "failed": failed, "error": str(exc)}
+        teleop_ok = bool(receipt.get("ok"))
+        teleop_error = None if teleop_ok else _receipt_error_text(receipt)
+
+        for name in self._upstream_process_names():
+            if time.monotonic() >= deadline:
+                failed[name] = "退出收尾超时"
+                continue
+            try:
+                receipt = self._query("process.stop", {"name": name},
+                                      timeout_s=_release_budget(deadline))
+            except VrBridgeUnreachableError as exc:
+                failed[name] = str(exc)
+                break
+            if receipt.get("ok"):
+                stopped.append(name)
+            else:
+                failed[name] = _receipt_error_text(receipt)
+        return {"ok": not failed, "unreachable": False, "teleop_ok": teleop_ok,
+                "stopped": stopped, "failed": failed, "error": teleop_error}
+
+    def _teleop_active(self) -> bool:
+        """快照里遥操是不是真的有东西在跑（转发开着，或 teleop/follow 进程还没停）。
+
+        开机自启的桥在没人用过时只有 `status_aggregator` 在跑；此时退出对它发
+        `teleop.stop`/`process.stop` 只会得到一连串"未配置/不在跑"的失败，日志里
+        看着像出了故障。没有快照时也按"没在跑"处理 —— 这一页不可能在没收到快照时
+        起过遥操。
+        """
+        for snap in self.snapshots().values():
+            if not isinstance(snap, dict):
+                continue
+            link = snap.get("link")
+            if isinstance(link, dict) and link.get("forward_enabled"):
+                return True
+            detail = snap.get("processes_detail")
+            if isinstance(detail, dict):
+                for name, info in detail.items():
+                    if self._is_release_process(str(name)) and isinstance(info, dict) \
+                            and str(info.get("status")) == "running":
+                        return True
+            processes = snap.get("processes")
+            if isinstance(processes, dict):
+                for name, status in processes.items():
+                    if self._is_release_process(str(name)) and status == "running":
+                        return True
+        return False
+
+    @staticmethod
+    def _is_release_process(name: str) -> bool:
+        return name in _RELEASE_PROCESS_NAMES or name.startswith(
+            _RELEASE_PROCESS_PREFIXES)
+
+    def _upstream_process_names(self) -> list[str]:
+        """快照里随遥操拉起的那几个受管进程，teleop 排在最前。
+
+        `processes_detail` 才是按**真实进程名**给的（双臂是 `follow_server_armA`
+        之类）；`processes` 是页面用的简写（固定 `follow_server`），只在没收到
+        detail 时兜底。没收到任何快照时按单臂的默认名字试一次 —— 名字不存在的
+        `process.stop` 只会回一条 `ok: false`，不会误停别的东西。
+        """
+        names: set[str] = set()
+        saw_detail = False
+        for snap in self.snapshots().values():
+            if not isinstance(snap, dict):
+                continue
+            detail = snap.get("processes_detail")
+            if isinstance(detail, dict) and detail:
+                saw_detail = True
+                names.update(str(name) for name in detail)
+                continue
+            processes = snap.get("processes")
+            if isinstance(processes, dict):
+                names.update(str(name) for name in processes)
+        selected = {name for name in names if self._is_release_process(name)}
+        if not selected and not saw_detail:
+            selected = {"teleop", "follow_server"}
+        return sorted(selected, key=lambda name: (name != "teleop", name))
+
     # ------------------------------------------------------------------ 动作
-    def execute(self, method: str, params: Optional[dict] = None) -> Any:
+    def execute(self, method: str, params: Optional[dict] = None, *,
+                timeout_s: Optional[float] = None) -> Any:
         """`vr.*` → 桥的 `vr_rpc`（query，等回执）。
 
         回执**原样**返回桥那份（`{"ok": ..., "code": ..., "result"/"error": ...}`）：
@@ -242,7 +363,11 @@ class VrSession:
         action = ACTIONS.get(method)
         if action is None:
             raise UnknownCommandError(method, sorted(ACTIONS))
-        params = params or {}
+        return self._query(action, params or {}, timeout_s=timeout_s)
+
+    def _query(self, action: str, params: dict, *,
+               timeout_s: Optional[float] = None) -> Any:
+        """发一条桥动作并等回执；``timeout_s`` 省略时用 :data:`RPC_TIMEOUT_S`。"""
         with self._lock:
             session = self._session
             arm = sorted(self._snapshots)[0] if self._snapshots else self._arm_hint
@@ -258,7 +383,7 @@ class VrSession:
             replies = session.get(
                 topic,
                 payload=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                timeout=RPC_TIMEOUT_S,
+                timeout=RPC_TIMEOUT_S if timeout_s is None else max(timeout_s, 0.05),
                 # **不收合并**：桥的动作是"这条命令到底送到没有"，合并会把
                 # "没人在听" 变成 "等很久才有回音"（同桥自己的 ctl）。
                 consolidation=zenoh.QueryConsolidation(zenoh.ConsolidationMode.NONE),
@@ -360,6 +485,23 @@ class VrSession:
                 cb(event)
             except Exception:  # noqa: BLE001 - a broken listener is not the session's
                 log.warning("VR 事件监听器抛出异常 (已忽略)", exc_info=True)
+
+
+def _release_budget(deadline: float) -> float:
+    """退出收尾里下一条动作最多等多久（受总预算约束，至少留 50ms）。"""
+    return max(0.05, min(_RELEASE_ACTION_TIMEOUT_S, deadline - time.monotonic()))
+
+
+def _receipt_error_text(receipt: Any) -> str:
+    """桥回执里"为什么没成"的那句话，给日志用。"""
+    if not isinstance(receipt, dict):
+        return str(receipt)
+    error = receipt.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or error.get("type") or "桥拒绝了动作")
+    if error:
+        return str(error)
+    return str(receipt.get("code") or "桥拒绝了动作")
 
 
 def _client_config(zenoh: Any, endpoint: str) -> Any:

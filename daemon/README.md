@@ -175,12 +175,16 @@ $ litearm-vr-studio-daemon
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
 
-### VR 桥的生命周期（#11、#21）
+### VR 桥的生命周期（#11、#21、#38）
 
 默认启动时拉起已安装的 `litearm-vr-bridge`（systemd 用户级单元），拉起后等它的 WebSocket
 端口（默认 8765，可用 `--bridge-port` / `BRIDGE_PORT` 覆盖）就绪（已在跑的桥直接复用、
-不再等），把机械臂串口交给桥的 follow 服务；退出时只停**本程序拉起**的那份，
-`--keep-bridge` 保留它。
+不再等），把机械臂串口交给桥的 follow 服务；退出时停掉**本程序拉起**的那份，
+`--keep-bridge` 保留它。启动前就在跑的桥（例如安装包 enable 的 systemd 单元）**不停
+桥进程**，但退出时会经 VR 通道执行 `teleop.stop`（latch）并 `process.stop` 收掉
+teleop / follow / 夹爪这些随遥操拉起的进程 —— 与桥的 `--ctl down` 同一顺序 ——
+把机械臂串口放出来，否则下一次会话打不开它。`--keep-bridge` 同样跳过这段收尾，
+让头显继续遥操。`status_aggregator` 不在收尾清单里：它随桥起、不随遥操。
 
 "本程序拉起的"跨会话有效：拉起桥时会在状态目录（Linux 为
 `$XDG_STATE_HOME/litearm-vr-studio/bridge-owner-<端口>.json`，可用

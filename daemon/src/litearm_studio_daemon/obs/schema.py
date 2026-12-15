@@ -275,7 +275,7 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
     ("daemon.bridge.start_failed", KIND_SYSTEM, "WARN",
      "拉起 VR 桥失败"),
     ("daemon.bridge.stopped", KIND_SYSTEM, "INFO",
-     "已停止本次拉起的 VR 桥"),
+     "已停止 VR 桥或其中的遥操链路"),
     ("daemon.bridge.stop_failed", KIND_SYSTEM, "WARN",
      "停止 VR 桥失败"),
     ("daemon.bridge.kept", KIND_SYSTEM, "INFO",

@@ -151,7 +151,7 @@ def test_starts_the_unit_when_it_is_not_running() -> None:
 
 
 def test_does_not_own_or_stop_a_bridge_that_was_already_running() -> None:
-    """启动前已在跑 (systemd 自启 / 现场手工) ⇒ 不接管, 退出时也不停。"""
+    """启动前已在跑 (systemd 自启 / 现场手工) ⇒ 不接管, 退出时也不停桥进程。"""
     runner = _Runner(loaded=True, active=True)
     manager = _manager(runner)
 
@@ -161,6 +161,65 @@ def test_does_not_own_or_stop_a_bridge_that_was_already_running() -> None:
 
     manager.stop()
     assert "stop" not in runner.verbs()
+
+
+def test_a_reused_bridge_still_releases_the_teleop_on_exit() -> None:
+    """桥进程归 systemd, 但它里面的遥操必须由退出路径收掉 (issue #38).
+
+    停的是桥的遥操与受管上游 (经 VR 通道, 见 `server._teardown`),
+    不是桥单元本身 —— 所以 `stop()` 仍然不去 `systemctl stop`.
+    """
+    runner = _Runner(loaded=True, active=True)
+    manager = _manager(runner)
+
+    assert manager.start() is True
+    assert manager.releases_teleop_on_exit is True
+
+    manager.stop()
+    assert "stop" not in runner.verbs(), "桥进程不是我们的, 不能停单元"
+
+
+def test_keep_bridge_also_spares_the_reused_teleop() -> None:
+    """`--keep-bridge` 是显式例外: 保留桥 = 也保留它正在跑的遥操 (头显继续用)."""
+    runner = _Runner(loaded=True, active=True)
+    manager = _manager(runner, keep=True)
+
+    assert manager.start() is True
+    assert manager.releases_teleop_on_exit is False
+
+
+def test_an_owned_bridge_does_not_use_the_reused_teleop_path() -> None:
+    """本进程拉起的桥退出时整份停掉, 不需要再单独停遥操."""
+    runner = _Runner(loaded=True, active=False)
+    manager = _manager(runner)
+
+    assert manager.start() is True
+    assert manager.started_by_us is True
+    assert manager.releases_teleop_on_exit is False
+
+
+def test_a_bridge_owned_by_a_live_studio_is_not_released() -> None:
+    """另一个仍在运行的 studio 管着这份桥: 退出时不能替它停遥操."""
+    runner = _Runner(loaded=True, active=True)
+    manager = _manager(runner)
+    _seed_owner(manager, mode="systemd", invocation_id="inv-1", main_pid=4242,
+                owner_pid=9999, owner_identity="test:9999")
+
+    assert manager.start() is True
+    assert manager.started_by_us is False
+    assert manager.status is not None and manager.status.state == "reused"
+    assert manager.releases_teleop_on_exit is False
+
+
+def test_port_occupied_does_not_use_the_reused_teleop_path() -> None:
+    """端口上是外人: 不知道它是不是桥, 不能拿它停遥操."""
+    runner = _Runner(loaded=True, active=False)
+    manager = _manager(runner, port_open=lambda port: True,
+                       process_listens=lambda pid, port: False)
+
+    assert manager.start() is True
+    assert manager.status is not None and manager.status.state == "port_occupied"
+    assert manager.releases_teleop_on_exit is False
 
 
 def test_keep_bridge_leaves_our_own_bridge_running() -> None:

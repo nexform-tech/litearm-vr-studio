@@ -31,7 +31,7 @@ litearm-vr-studio-daemon  (Python, 127.0.0.1 only)
 
 - Control host: Linux or Windows with a free USB port; Python 3.10+
 - Arm controller powered on and connected over USB (USB CDC, VID:PID `1d50:606f`)
-- `litearm-vr-bridge` installed on the control host — the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused
+- `litearm-vr-bridge` installed on the control host — the console starts it on launch and stops the one it started on exit (unless `--keep-bridge`); a bridge already running is reused, and its teleoperation is stopped on exit so the arm serial is released (also unless `--keep-bridge`)
 - A Pico headset joined to the bridge at `ws://<control-host>:8765`
 - Node.js 20+ and pnpm only if you are building the UI yourself
 
@@ -110,7 +110,7 @@ The daemon prints the address it actually bound to (default `http://127.0.0.1:49
 
 ### Step 1 — Bridge
 
-You normally do not start the bridge by hand: the console starts the installed `litearm-vr-bridge` on launch and stops the one it started on exit (unless `--keep-bridge`). A bridge that is already running is reused and left alone. The bridge must run on the **same machine** as the console; if it is not installed here, install it first (see INSTALL). `--vr-endpoint` is for development and debugging only. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447`.
+You normally do not start the bridge by hand: the console starts the installed `litearm-vr-bridge` on launch and stops the one it started on exit (unless `--keep-bridge`). A bridge that is already running is reused; on exit the console stops its VR teleoperation and the upstream processes it launched so the arm serial is released (unless `--keep-bridge`). The bridge must run on the **same machine** as the console; if it is not installed here, install it first (see INSTALL). `--vr-endpoint` is for development and debugging only. The headset connects to `ws://<control-host>:8765` (that port serves the headset only); the console reaches the bridge over zenoh at `tcp/127.0.0.1:7447`.
 
 ### Step 2 — Start the console and check the link
 
@@ -130,7 +130,7 @@ In **Arm Mapping**, pick the serial port for each arm and the gripper, then pres
 
 ### Step 5 — Stop
 
-**■ Stop Teleop** for a normal stop (it stops forwarding and requests a hold), **E-STOP** in an emergency (it sends `stop` to the follow service and stops forwarding). After a stop or a safe hold, release and press the grip again to resume; the same applies after the headset recenters. Closing the window stops the bridge the console started (unless `--keep-bridge`), so stop teleoperation first; a bridge that was already running is left alone.
+**■ Stop Teleop** for a normal stop (it stops forwarding and requests a hold), **E-STOP** in an emergency (it sends `stop` to the follow service and stops forwarding). After a stop or a safe hold, release and press the grip again to resume; the same applies after the headset recenters. Closing the window stops the bridge the console started (unless `--keep-bridge`), so stop teleoperation first; a bridge that was already running is reused, and its teleoperation and upstream processes are stopped when the console exits (also unless `--keep-bridge`).
 
 ### Activation
 
@@ -193,7 +193,7 @@ The daemon automatically picks the next free port and prints it; read the printe
 
 ### Closing the window quits the program
 
-That is deliberate: the window belongs to the program, so closing it ends the session — and stops the bridge the console started (unless `--keep-bridge`). Reloading the page does **not** quit; only closing the window does.
+That is deliberate: the window belongs to the program, so closing it ends the session — and stops the bridge the console started (unless `--keep-bridge`) or, for a reused bridge, its VR teleoperation and upstream processes so the arm serial is released (also unless `--keep-bridge`). Reloading the page does **not** quit; only closing the window does.
 
 Start the program again and you get a clean session. If an instance is still running (an older version, or the icon was clicked twice), starting the program **raises that instance's window** instead of starting a second program.
 

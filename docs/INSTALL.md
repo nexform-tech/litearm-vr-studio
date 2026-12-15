@@ -84,8 +84,7 @@ litearm-vr-studio --fake     # offline: a complete session with no hardware
 The program prints the address it listens on, `http://127.0.0.1:49321/` by default, and
 opens a window. If that port is taken it picks the next free one, prints it, and **the
 printed address is the one to use**. The window is the whole interface, and it belongs to
-the program: **closing it quits the program**; the bridge it started is stopped as well
-(unless `--keep-bridge` is set). Reloading the page does not quit — only closing the window
+the program: **closing it quits the program**; the bridge it started is stopped as well, and VR teleoperation on a reused bridge is stopped so the arm serial is released (unless `--keep-bridge` is set). Reloading the page does not quit — only closing the window
 does.
 
 Starting `litearm-vr-studio` again while an instance is already running **raises that

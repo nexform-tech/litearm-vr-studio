@@ -132,11 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ── VR 桥的生命周期 (issue #11) ─────────────────────────────────────────
     p.add_argument("--no-bridge", action="store_true",
-                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时"
-                        "只停本次自己拉起的那一份; 已在运行的桥不归本程序管)")
+                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时停掉"
+                        "自己拉起的那一份; 启动前就在跑的桥保留进程, 但停掉遥操并释放串口)")
     p.add_argument("--keep-bridge", action="store_true",
-                   help="退出时保留 VR 桥 (等价环境变量 LITEARM_KEEP_BRIDGE=1;"
-                        " 头显脱离界面继续遥操时用)")
+                   help="退出时保留 VR 桥与正在跑的遥操 (等价环境变量 "
+                        "LITEARM_KEEP_BRIDGE=1; 头显脱离界面继续遥操时用)")
     p.add_argument("--bridge-cmd", default=os.environ.get("LITEARM_VR_BRIDGE_CMD"),
                    metavar="CMD",
                    help="用这条命令启动桥 (默认走 systemd 用户级单元 litearm-vr-bridge;"
@@ -439,11 +439,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                           activation_url=args.activation_url)
         gripper = build_gripper_session(args)
         vr_session = build_vr_session(args)
+        # 启动前就在跑的桥不归本进程管, 但它里面的 follow 握着串口: 退出时经 VR
+        # 通道停掉遥操并收掉上游 (issue #38)。没有 VR 通道时只能如实记下来。
+        release_vr_teleop = bool(bridge is not None
+                                 and bridge.releases_teleop_on_exit)
+        if release_vr_teleop and vr_session is None:
+            logging.getLogger("litearm_studio_daemon").warning(
+                "VR 桥是启动前就在运行的，但本进程没有 VR 通道: "
+                "退出时无法停止它的遥操、释放机械臂串口")
         asyncio.run(serve(session, gripper=gripper, vr=vr_session, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
                           allow_origins=args.allow_origin,
-                          bridge_status=_bridge_status(args, bridge)))
+                          bridge_status=_bridge_status(args, bridge),
+                          release_vr_teleop=release_vr_teleop))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。

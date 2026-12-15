@@ -19,9 +19,9 @@ Windows 单文件 —— 只有前一种看得见仓库里的 shell 脚本。把
 那时让出去只会得到一个"控制台和 VR 都不能用"的进程。
 
 **只停自己拉起的 (issue #21)。** 启动前已经在跑的桥不归我们管 (可能是 systemd 开机
-自启、也可能是现场手工起的), 退出时也不去停它。但"本程序拉起过"这件事要能跨进程
-边界活下来: 上一次会话被强杀/崩溃时留下的桥, 下一次会话必须认得出来、并在退出时
-收掉, 否则它永远占着头显端口与机械臂串口。所以拉起桥时写一份**归属标记**
+自启、也可能是现场手工起的), 退出时不去停**桥进程**。但"本程序拉起过"这件事要能
+跨进程边界活下来: 上一次会话被强杀/崩溃时留下的桥, 下一次会话必须认得出来、并在
+退出时收掉, 否则它永远占着头显端口与机械臂串口。所以拉起桥时写一份**归属标记**
 (:data:`OWNER_FILE_TEMPLATE`，按端口分文件，放在 `$XDG_STATE_HOME` 一类的状态目录里):
 
 * 先记**写标记的 daemon** 的 PID + 进程指纹：owner 还活着时只复用、不接管，
@@ -31,8 +31,18 @@ Windows 单文件 —— 只有前一种看得见仓库里的 shell 脚本。把
 * systemd: 记 InvocationID + MainPID, 下次用 `systemctl show` 对拍 —— 单元被替换
   或重起过就不是我们的。
 
-标记对不上就当成别人的桥 (启动前自启/手工起的), 不接管、也不停。`--keep-bridge` /
+标记对不上就当成别人的桥 (启动前自启/手工起的), 不接管、也不停桥进程; 退出时的
+遥操收尾见下段。`--keep-bridge` /
 `LITEARM_KEEP_BRIDGE=1` 时本程序拉起的桥也留下, 标记**保留**, 下次会话仍认得它。
+
+**开机自启的桥: 退出时要释放串口 (issue #38)。** 桥进程归 systemd, 本模块仍然不去
+停它; 但它里面的 `follow_server` 握着机械臂串口, 关掉窗口后不放手的话, 下一次会话
+(或别的程序)就打不开那条口了。所以退出时对**启动前就在跑**的桥补一段收尾: 经 VR
+通道让桥执行 `teleop.stop` (先关转发再 latch) 并 `process.stop` 收掉 teleop /
+follow / gripper 这些随遥操拉起的进程 —— 与桥自己的 `--ctl down` 同一顺序, 只是
+不停桥进程本身。`status_aggregator` 不在此列: 它随桥起、不随遥操, 停掉会让下一次
+会话少了真机状态。`--keep-bridge` 或另一个仍在运行的 studio 拥有这份桥时, 这段收尾
+由用户/那个 studio 决定, 本进程不碰。
 
 **端口不等于归属。** 原来只看"8765 有没有人答"就宣布就绪: 一个手工起的桥占着端口时,
 `Restart=always` 的单元会一直因 `EADDRINUSE` 崩溃重启, 而本程序却报 ready, 退出时
@@ -136,7 +146,7 @@ class BridgeStatus:
     `state` 是稳定的机器可读名 (页面按它选文案与命令):
 
     * ``not_installed``: 本机既没有 unit, 也没给 `--bridge-cmd`;
-    * ``reused``: 启动前已经在跑, 本次不接管;
+    * ``reused``: 启动前已经在跑, 本次不接管; 退出时只停其中的遥操 (issue #38);
     * ``adopted``: 上一次会话拉起、这次仍在跑的桥, 本次接管 (退出时收掉);
     * ``ready``: 本次拉起并就绪;
     * ``start_failed``: systemd/Popen 启动失败;
@@ -425,6 +435,9 @@ class BridgeManager:
         self._started_by_us = False
         #: 上一次会话留下的桥被接管时, 这里存它的标记 (停的时候按标记里的 mode 走).
         self._adopted: Optional[Dict[str, Any]] = None
+        #: 启动前就在跑的那份桥由**另一个仍在运行的 studio** 管理 (归属标记里的
+        #: owner 还活着)。本次只复用, 退出时也不能替它停遥操 (issue #38).
+        self._owned_by_other = False
         #: 只缓存**确定**的答案 (loaded / not-found); 一次临时 systemctl 失败不缓存。
         self._unit_loaded: Optional[bool] = None
         #: `start()` 的结局; 页面经 `vr_conn` 的 `bridge` 字段读它 (issue #14)。
@@ -434,6 +447,21 @@ class BridgeManager:
     @property
     def started_by_us(self) -> bool:
         return self._started_by_us
+
+    @property
+    def releases_teleop_on_exit(self) -> bool:
+        """退出时是否要让一份**不是本进程拉起**的桥停掉遥操 (issue #38)。
+
+        启动前就在跑的桥 (systemd 开机自启 / 现场手工起) 不归本进程所有, 退出时也
+        不去停桥进程; 但桥里的 `follow_server` 握着机械臂串口, 默认退出必须让它
+        放手。`--keep-bridge` 是显式的例外; 另一个仍在运行的 studio 拥有它时也不碰
+        (那段遥操归那个会话管)。
+        """
+        return (not self._keep
+                and not self._started_by_us
+                and not self._owned_by_other
+                and self._status is not None
+                and self._status.state == "reused")
 
     @property
     def status(self) -> Optional[BridgeStatus]:
@@ -601,6 +629,7 @@ class BridgeManager:
         owner_pid = _int_or_0(record.get("owner_pid"))
         if owner_pid > 0 and owner_pid != os.getpid() and self._owner_is_live(record):
             # 另一个 studio 还在用这条桥：复用可以，但绝不能接管后在它退出时停掉。
+            self._owned_by_other = True
             log.info("VR 桥由仍在运行的 studio (pid %d) 管理, 本次复用而不接管",
                      owner_pid)
             return False
@@ -734,7 +763,8 @@ class BridgeManager:
         """确保桥在跑并就绪。返回"现在是否可用"。
 
         * 上一次会话留下、这次仍在跑的桥: 接管, 退出时停掉 (issue #21)。
-        * 启动前就在跑 (systemd 自启 / 现场手工): 复用, 不接管、不停。
+        * 启动前就在跑 (systemd 自启 / 现场手工): 复用, 不停桥进程; 退出时经 VR
+          通道停掉它里面的遥操并释放机械臂串口 (issue #38)。
         * 本次拉起: 等 WebSocket 端口就绪; 失败或超时则收掉本次拉起的那一份,
           绝不把"进程 fork 成功"当成"桥起来了"。
         * 端口被单元之外的进程占着: 报 ``port_occupied``, 不乱 start 单元,
@@ -754,8 +784,8 @@ class BridgeManager:
             return True
         if self._command is not None:
             if self._any_ready_port():
-                # 已在跑的不归我们管: 退出时也不去停它 (可能是开机自启或现场手工起的)。
-                log.info("VR 桥已在运行, 复用它；本次退出不会停它")
+                # 已在跑的不归我们管: 不停桥进程; 退出时由 VR 通道停掉遥操 (issue #38)。
+                log.info("VR 桥已在运行, 复用它；本次退出不停桥进程, 只停止遥操并释放串口")
                 self._status = BridgeStatus("reused", mode=mode, port=self._port,
                                             command=self._command)
                 return True
@@ -763,7 +793,8 @@ class BridgeManager:
         else:
             outcome = self._systemd_pre_start()
             if outcome == "reused":
-                log.info("VR 桥单元已在运行, 复用它；本次退出不会停它")
+                log.info("VR 桥单元已在运行, 复用它；本次退出不停桥进程, "
+                         "只停止遥操并释放串口")
                 self._status = BridgeStatus("reused", mode=mode, port=self._port,
                                             command=self._command)
                 return True
@@ -879,7 +910,9 @@ class BridgeManager:
         """停掉**本程序拉起的**桥 (含上一次会话留下、本次接管的)。
 
         ``force`` 用于启动失败后的清理: 此时即使 ``--keep-bridge`` 也不留。
-        不是自己拉起的一律不动; 停成功才清归属标记 (停失败就留着, 下次再试)。
+        不是自己拉起的一律不动 —— 启动前就在跑的桥由 :attr:`releases_teleop_on_exit`
+        在退出路径上经 VR 通道停掉遥操, 桥进程本身仍然保留 (issue #38)。
+        停成功才清归属标记 (停失败就留着, 下次再试)。
         """
         if not self._started_by_us:
             return

@@ -1550,9 +1550,9 @@ def _teardown(gripper: Optional[Any], session: Session,
     ⚠ 夹爪**总是**失能退出: `--keep-enabled` 只对臂有效 (§5.1 第 5 条) —— 一个还夹着
     东西的夹爪不该因为"保存使能"而留在原地。
 
-    ``release_teleop`` 用于**启动前就在跑的桥**（systemd 开机自启 / 现场手工起）：
+    ``release_teleop`` 用于**启动前就在跑的桥**（已核对身份的本地 systemd 单元）：
     关窗口不能把它的 `follow_server` 留在机械臂串口上。这里在断开 VR 通道之前让桥
-    执行 `teleop.stop` + 收掉受管上游进程（桥进程本身仍然保留, issue #21/#38）。
+    执行 `teleop.stop` + 收掉受管上游进程（之后由主程序停止单元，issue #38）。
     """
     if vr is not None:
         if release_teleop:
@@ -1562,7 +1562,7 @@ def _teardown(gripper: Optional[Any], session: Session,
                 log.warning("退出前停止 VR 遥操时出错 (已忽略)", exc_info=True)
             else:
                 if result.get("skipped"):
-                    log.debug("退出时没有正在运行的 VR 遥操，无需释放机械臂串口")
+                    log.debug("快照未显示活动遥操，等待本地单元停止")
                 elif result.get("unreachable"):
                     log.warning("退出前没连上 VR 桥，无法停止遥操释放机械臂串口: %s",
                                 result.get("error") or "桥不可达")
@@ -1572,7 +1572,7 @@ def _teardown(gripper: Optional[Any], session: Session,
                     log.warning("退出前停止 VR 遥操未完全成功，仍占用串口的进程: %s",
                                 detail)
                 else:
-                    log.info("退出前已停止 VR 遥操并收掉上游进程，机械臂串口已释放")
+                    log.info("VR 桥已确认收尾请求，等待本地单元停止")
                     obs.info(obs.BRIDGE_STOPPED, body="已停止开机自启 VR 桥的遥操",
                              fields={"scope": "teleop",
                                      "processes": result.get("stopped") or []})
@@ -1637,7 +1637,7 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                 allow_origins: Iterable[str] = (),
                 window_runner: Optional[Callable[..., None]] = None,
                 bridge_status: Optional[dict] = None,
-                release_vr_teleop: bool = False) -> None:
+                release_vr_teleop: Optional[Callable[[], bool]] = None) -> None:
     """起 uvicorn, 并在需要时**拥有**应用窗口 (前台阻塞到该退出为止)。
 
     ⚠ **只监听 127.0.0.1** —— 这里强制判据, 越线直接报错退出。
@@ -1721,4 +1721,10 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             _stop_server(server, thread)
         obs.info(obs.DAEMON_WINDOW_CLOSED, body="应用窗口已关闭, 程序退出")
     finally:
-        _teardown(gripper, session, vr, release_teleop=release_vr_teleop)
+        release = False
+        if vr is not None and release_vr_teleop is not None:
+            try:
+                release = release_vr_teleop()
+            except Exception:
+                log.warning("退出时无法核对 VR 桥归属，跳过遥操 RPC", exc_info=True)
+        _teardown(gripper, session, vr, release_teleop=release)

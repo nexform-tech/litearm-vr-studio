@@ -106,6 +106,14 @@ export type VrLinkSnapshot = {
   forwardCostMaxMs: number
   /** 桥到 teleop（逆解那一跳）的连接是否在 */
   teleopConnected: boolean
+  /**
+   * 桥托管的遥操进程（`teleop` / `follow_server*`）是否有在跑的。
+   *
+   * ⚠ 不能拿 `linkEnabled` 代替它：桥**开机就报 `enabled: true`**，那只是 governor
+   *   的初始值，并不表示 `teleop.start` 执行过。判别"会话真的开了"要看 teleop 订上
+   *   帧话题（`teleopConnected`）或这些进程真的在跑（issue #27）。
+   */
+  upstreamRunning: boolean
   /** 订阅状态的客户端数（含本页） */
   statusClients: number
 

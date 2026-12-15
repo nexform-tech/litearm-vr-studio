@@ -23,11 +23,17 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const consoleActivity = ownership.console.activity
   // 两条链路互斥：只要上位机侧正在驱动机械臂，就不能从这一页再开一路控制
   const blocked = ownership.conflict || ownership.console.inControl
-  // 会话是否开着看 `link.enabled`（teleop.start 之后为真，stop/急停才转假），
-  // **不是** `following` —— 那个只有按住 grip 才为真；松手、头显掉线（fallback）
-  // 期间会话仍然开着，停止按钮必须能点（issue #18）。
-  // `following` 兜底：老桥不报 `enabled` 时，正在跟随本身就说明会话开着。
-  const sessionActive = vm.linkEnabled || vm.following
+  // 会话是否**真的**开了：`link.enabled` 一个人说了不算 —— 桥开机就报 true
+  // （governor 的初始值），那时 teleop / follow_server 一个都没起。判据取
+  // teleop 订上了帧话题，或桥托管的进程真的在跑（issue #27：只看 enabled 会把
+  // 「开始遥操」永久锁死，一条 teleop.start 都发不出去）。
+  const sessionStarted =
+    vm.linkEnabled && vm.forwardEnabled && (vm.teleopConnected || vm.upstreamRunning)
+  // 停止按钮另算：`following` 期间也必须能停（issue #18）。松手、头显掉线（fallback）
+  // 时会话仍然开着；而"桥报 enabled 但 teleop 没订上"这种异常态下，停止同样要有用。
+  const sessionActive = sessionStarted || (vm.linkEnabled && vm.following)
+  // 桥在线、头显在线、遥操却还没开始：把这件事说出来，别让操作员对着灰按钮猜。
+  const notStarted = !unavailable && !offline && !sessionStarted && !blocked
   const ownerLabel = t(`control.owner_${ownership.owner}`)
   const ownerColor =
     ownership.owner === 'vr'
@@ -89,7 +95,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
         <div className="flex gap-2">
           <Button
             type="button"
-            disabled={unavailable || offline || sessionActive || blocked}
+            disabled={unavailable || offline || sessionStarted || blocked}
             onClick={vm.startFollow}
             title={blocked ? t('control.consoleBusyHint') : undefined}
             className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
@@ -107,6 +113,31 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
           </Button>
         </div>
       </div>
+
+      {/* 桥拒绝/失败的原话：不让"点了没反应"成为唯一现象（issue #27）。
+          急停失败也走这里——"没停成"必须看得见。 */}
+      {vm.actionError ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-[0.625rem] border border-danger-line bg-danger-soft px-2.5 py-2"
+        >
+          <TriangleAlert size="0.9375rem" className="mt-[0.0625rem] flex-none text-danger" />
+          <div className="min-w-0">
+            <div className="text-[0.78125rem] font-semibold text-danger">
+              {t('control.actionFailedTitle')}
+            </div>
+            <div className="break-words text-[0.6875rem] leading-relaxed text-danger/85">
+              {vm.actionError}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {notStarted ? (
+        <div className="rounded-[0.625rem] border border-line-soft bg-muted/40 px-2.5 py-2 text-[0.71875rem] leading-relaxed text-muted-foreground">
+          {t('control.notStarted')}
+        </div>
+      ) : null}
 
       {vm.rearmRequired || vm.fallbackActive ? (
         <div className="rounded-[0.625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.71875rem] text-warn">

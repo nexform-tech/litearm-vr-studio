@@ -170,6 +170,7 @@ export function emptyBridgeFields(): VrBridgeFields {
     forwardCostMs: 0,
     forwardCostMaxMs: 0,
     teleopConnected: false,
+    upstreamRunning: false,
     statusClients: 0,
     linkState: 'idle',
     // 没有快照就没有会话；不要写成 true —— 那会把"不知道"变成"遥操已开始"，
@@ -205,6 +206,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
   const bridge = snapshot.bridge ?? {}
   const link = snapshot.link ?? {}
   const fallback = snapshot.fallback ?? {}
+  const processes = snapshot.processes ?? {}
 
   return {
     headsetOnline: Boolean(headset.online),
@@ -230,6 +232,11 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     // 桥那边叫 `teleop_connected`（2026-10-15 从 `metavr_connected` 正名过来）。名字写错
     // 的后果不是报错而是"永远显示未连接"——读 `undefined` 一样是 false（见 `vrTypes.ts`）。
     teleopConnected: Boolean(bridge.teleop_connected),
+    // 桥托管的遥操进程在不在跑。双臂时 follow 的名字带臂段（`follow_server_armA`），
+    // 所以按前缀认，不写死 `follow_server`。
+    upstreamRunning: Object.entries(processes).some(([name, state]) =>
+      state === 'running' && (name === 'teleop' || name.startsWith('follow_server')),
+    ),
     statusClients: Math.round(finite(bridge.clients?.status)),
     linkState: linkStateOf(link.state, headset.following ? 'following' : 'idle'),
     // 会话开关：桥报 `link.enabled`（teleop.start 之后为真，stop/急停才转假）。
@@ -300,6 +307,16 @@ class VrLink {
   /** 整机那一份（第一条臂）：控制卡与链路卡吃它，与逐臂之前的行为一致 */
   get snapshot(): VrLinkSnapshot {
     return this.cached
+  }
+
+  /**
+   * 最近一次开关动作（开始 / 停止 / 急停）被桥拒绝的原话；成功后再清空。
+   *
+   * `vrDaemonClient` 已经把它记下来了，但之前没有任何页面读它 —— 于是"桥拒绝了
+   * 这次动作"只留在控制台里，操作员看到的只是"点了没反应"（issue #27）。
+   */
+  get actionError(): string | null {
+    return vrBridge.lastActionError
   }
 
   /** 逐臂视图，按臂身份排序（与 `vrBridge.arms` 同序） */

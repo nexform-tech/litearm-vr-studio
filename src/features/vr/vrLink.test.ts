@@ -180,6 +180,25 @@ describe('mapBridgeSnapshot · 安全状态', () => {
     expect(fields.sinceFrameMs).toBeNull()
   })
 
+  it('upstreamRunning 看进程，不看桥开机的 link.enabled（issue #27）', () => {
+    // 桥开机：enabled=true（governor 默认），但 teleop / follow_server 都没起
+    const booted = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      bridge: { ...SNAP_FOLLOWING.bridge!, teleop_connected: false },
+      processes: { follow_server: 'stopped', teleop: 'stopped' },
+    })
+    expect(booted.linkEnabled).toBe(true)
+    expect(booted.teleopConnected).toBe(false)
+    expect(booted.upstreamRunning).toBe(false)
+
+    // teleop 真的在跑（双臂时 follow 名字带臂段）
+    const running = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      processes: { teleop: 'running', follow_server_armA: 'running' },
+    })
+    expect(running.upstreamRunning).toBe(true)
+  })
+
   it('停止遥操后：转发关闭、需重新按 grip', () => {
     const fields = mapBridgeSnapshot(SNAP_STOPPED)
 
